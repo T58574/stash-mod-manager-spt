@@ -3,6 +3,16 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-19
+
+### Changed
+- **Single Player Tushonka branding**: replaced "Tarkov" and "EFT" wording in documentation, package metadata, and EN/RU UI copy with Single Player Tushonka / game client phrasing (leaving executable filenames like `EscapeFromTarkov.exe` intact).
+- **Updated User-Agent strings**: bumped Forge API and updater `User-Agent` headers to `stash-mod-manager/0.3.1`.
+- **Release workflow summary**: polls VirusTotal for up to 5 minutes and prints a ready-to-paste Forge version summary (download URL, VirusTotal URL, SHA-256) to the GitHub Actions job summary.
+
+### Added
+- **Discover catalog screenshot**: added `docs/assets/discover-catalog.jpg` (`1908x1005`) and embedded it in `docs/FORGE_LISTING.md`.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added

@@ -118,7 +118,7 @@ jobs:
             }
 
             $stats = $null
-            for ($i = 0; $i -lt 12; $i++) {
+            for ($i = 0; $i -lt 20; $i++) {
               Start-Sleep -Seconds 15
               $report = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/analyses/$analysisId" -Headers $headers -Method Get
               if ($report.data.attributes.status -eq "completed") {
@@ -157,3 +157,19 @@ jobs:
               --title "Stash Mod Manager $tag" `
               --notes-file "dist-release\NOTES.md"
           }
+
+      - name: Write Forge version summary
+        shell: pwsh
+        run: |
+          $ver = $env:VERSION
+          $tag = $env:GITHUB_REF_NAME
+          $dl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$env:INSTALLER_NAME"
+          $vt = "https://www.virustotal.com/gui/file/$env:INSTALLER_SHA256"
+          @"
+          ### Forge Version Card ($ver)
+          - **Version Number**: ``$ver``
+          - **Download Link**: $dl
+          - **SPT Version Constraint**: ``~4.1.0``
+          - **VirusTotal Link**: $vt
+          - **SHA-256**: ``$env:INSTALLER_SHA256``
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
