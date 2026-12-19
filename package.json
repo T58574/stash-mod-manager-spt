@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Fast, lightweight desktop mod manager for Single Player Tarkov (SPT 4.x) powered by the Forge API",
+  "description": "Fast, lightweight desktop mod manager for Single Player Tushonka (SPT 4.x) powered by the Forge API",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

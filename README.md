@@ -1,6 +1,6 @@
 # Stash Mod Manager
 
-Fast, lightweight desktop mod manager for Single Player Tarkov (SPT 4.x), powered by the public [Forge API](https://sp-mod.com/developers).
+Fast, lightweight desktop mod manager for Single Player Tushonka (SPT 4.x), powered by the public [Forge API](https://sp-mod.com/developers).
 
 Built with Rust, Tauri v2, and Svelte 5 for low memory footprint, safe manifest-tracked installs, and a clean interface without clutter.
 
@@ -14,10 +14,10 @@ Built with Rust, Tauri v2, and Svelte 5 for low memory footprint, safe manifest-
 - **Safe updates & rollback**: Checks `/api/v0/mods/updates`, preserves user-edited configs (detected via SHA-256 and config paths), checks for running `SPT.Server.exe` / `EscapeFromTarkov.exe` before mutating files, and rolls back failed transactions.
 - **Profiles & shareable mod lists**: Save/apply named mod profiles (e.g. Solo vs Fika) and export/import `stash-mod-manager/modlist@1` JSON lists (also reads legacy `spt-mod-manager/modlist@1`) with automatic Forge installation.
 - **Forge Addons & re-linking**: Browse and install Forge addons (`/api/v0/addons`) without ID collisions, and match already-installed local mods back to Forge using relevance search and archive path fallbacks.
-- **Log & error viewer**: Inspect tails of `BepInEx/LogOutput.log`, `SPT_Runtime/user/logs/Launcher.log`, newest server log, and EFT error logs with warning/error filtering and one-click copy.
+- **Log & error viewer**: Inspect tails of `BepInEx/LogOutput.log`, `SPT_Runtime/user/logs/Launcher.log`, newest server log, and client error logs with warning/error filtering and one-click copy.
 - **Built-in launch controls**: Start `SPT.Server.exe` and `SPT.Launcher.exe` directly with live process status.
 - **Verified self-updates**: Checks GitHub Releases for newer versions, verifies `SHA256SUMS.txt`, and launches the NSIS installer.
-- **Core protection & SemVer checks**: Blocks mods from overwriting SPT/Tarkov/BepInEx core files, checks SemVer compatibility ranges strictly (flagging incompatible server mods), and supports manual version overrides.
+- **Core protection & SemVer checks**: Blocks mods from overwriting SPT/client/BepInEx core files, checks SemVer compatibility ranges strictly (flagging incompatible server mods), and supports manual version overrides.
 - **Infinite scroll catalog**: Seamless `IntersectionObserver` browsing with `25 / 50` batch size (Forge API max `per_page` is 50) and uncropped `object-fit: contain` cover framing.
 
 ## Installation (Windows)

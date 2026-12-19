@@ -19,20 +19,20 @@ Use this copy when submitting **Stash Mod Manager** as a **Mod** on [The Forge](
 ```markdown
 # Stash Mod Manager
 
-A fast, clean desktop mod manager for **Single Player Tarkov (SPT 4.x)** built with **Rust, Tauri v2, and Svelte 5**.
+A fast, clean desktop mod manager for **Single Player Tushonka (SPT 4.x)** built with **Rust, Tauri v2, and Svelte 5**.
 
 Everything is tracked per file with SHA-256 hashes in a local SQLite database so installing, toggling, updating, or removing a mod never damages shared folders like `BepInEx/plugins/Realism/`.
 
 ## Features
 - **Forge Catalog Built In**: Search and filter mods and addons by SPT version, category, and Fika compatibility. Infinite scroll (`25` / `50` per batch), uncropped cover framing, full sanitized HTML descriptions with working tabs, image lightbox, Markdown changelogs, dependency trees, and verified archive file previews.
-- **Safe Manifest-Tracked Installs**: Records every file across `BepInEx/patchers`, `BepInEx/plugins`, `BepInEx/config`, and `SPT_Runtime/user/mods`. Blocks path traversal (`zip-slip`), symlinks, legacy SPT 3.x layouts, and overwrites of core SPT/Tarkov/BepInEx binaries.
+- **Safe Manifest-Tracked Installs**: Records every file across `BepInEx/patchers`, `BepInEx/plugins`, `BepInEx/config`, and `SPT_Runtime/user/mods`. Blocks path traversal (`zip-slip`), symlinks, legacy SPT 3.x layouts, and overwrites of core SPT/client/BepInEx binaries.
 - **Instant Enable / Disable & Profiles**: Atomically moves tracked files into `.modmanager/disabled/` on the same volume, warns when disabling a required dependency, detects file conflicts, and switches named profiles (Solo, Fika, testing).
 - **Local `.zip` Drag & Drop + Forge Re-linking**: Drop any `.zip` archive into the window to normalize wrapper folders, check conflicts, match against Forge by relevance and file tree, and pull missing dependencies. Already-installed local mods can be matched later with **Match on Forge**.
 - **Safe Updates & User Config Preservation**: Checks `/api/v0/mods/updates`, flags incompatible enabled server mods via strict SemVer range matching, and preserves user-edited files and configs (detected by SHA-256).
 - **Shareable Mod Lists**: Export/import `stash-mod-manager/modlist@1` JSON lists with one-click installation of missing Forge entries.
-- **Log & Error Viewer**: Inspect tails of `BepInEx/LogOutput.log`, `Launcher.log`, the newest server log, and EFT error logs with warning/error filters and one-click copy.
+- **Log & Error Viewer**: Inspect tails of `BepInEx/LogOutput.log`, `Launcher.log`, the newest server log, and client error logs with warning/error filters and one-click copy.
 - **Bilingual UI (EN / RU)**: Switch between English and Russian at any time, including the first-run setup wizard.
-- **Built-in Launch Controls**: Start `SPT.Server.exe` and `SPT.Launcher.exe` directly with live process status and mutation locks while SPT or Tarkov is running.
+- **Built-in Launch Controls**: Start `SPT.Server.exe` and `SPT.Launcher.exe` directly with live process status and mutation locks while SPT or the game client is running.
 - **Verified Self-Updates**: Checks GitHub Releases, shows release notes, and verifies `SHA256SUMS.txt` before running the NSIS installer.
 
 ## Installation
