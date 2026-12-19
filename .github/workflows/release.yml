@@ -16,12 +16,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
 
       - name: Setup Rust stable
@@ -31,6 +31,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri"
+          shared-key: "windows-release"
 
       - name: Verify tag matches project versions
         shell: pwsh
@@ -48,11 +49,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck and build frontend
-        run: npm run check && npm run build
+      - name: Typecheck frontend
+        run: npm run check
 
-      - name: Run Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      - name: Run Rust unit tests (release profile to reuse deps)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --release
 
       - name: Build Tauri release bundle
         run: npm run tauri build
