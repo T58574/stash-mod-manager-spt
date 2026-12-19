@@ -55,3 +55,13 @@ export function proxyForgeImg(url: string | null | undefined): string {
   }
   return url;
 }
+
+export function pluralFiles(count: number, lang: string): string {
+  if (lang !== "ru") return count === 1 ? "1 file" : `${count} files`;
+  const mod100 = Math.abs(count) % 100;
+  const mod10 = Math.abs(count) % 10;
+  if (mod100 >= 11 && mod100 <= 14) return `${count} файлов`;
+  if (mod10 === 1) return `${count} файл`;
+  if (mod10 >= 2 && mod10 <= 4) return `${count} файла`;
+  return `${count} файлов`;
+}

@@ -12,6 +12,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import {
     api,
+    type ForgeAddonSummary,
     type ForgeDependencyItem,
     type ForgeFileTree,
     type ForgeModDetail,
@@ -23,7 +24,7 @@
   import { renderSafeMarkdown } from "../utils/markdown";
   import HtmlDescription from "./HtmlDescription.svelte";
 
-  type TabId = "overview" | "changelog" | "files";
+  type TabId = "overview" | "changelog" | "files" | "addons";
 
   let {
     dict,
@@ -33,6 +34,7 @@
     installing,
     onBack,
     onRequestInstall,
+    onOpenAddon,
     onOpenLightbox,
   }: {
     dict: Dict;
@@ -42,6 +44,7 @@
     installing: boolean;
     onBack: () => void;
     onRequestInstall: (modId: number, versionId: number) => void;
+    onOpenAddon: (addonId: number) => void;
     onOpenLightbox: (images: string[], index: number) => void;
   } = $props();
 
@@ -53,7 +56,9 @@
 
   let deps = $state<ForgeDependencyItem[] | null>(null);
   let fileTree = $state<ForgeFileTree | null>(null);
+  let modAddons = $state<ForgeAddonSummary[] | null>(null);
   let loadingFiles = $state(false);
+  let loadingAddons = $state(false);
   let loadedId = $state(-1);
 
   const selectedVersion = $derived(
@@ -88,6 +93,7 @@
       selectedVersionId = res.versions[0]?.id ?? 0;
       deps = null;
       fileTree = null;
+      modAddons = null;
     } catch (e) {
       errorMsg = translateError(lang, e);
     } finally {
@@ -121,6 +127,14 @@
   $effect(() => {
     if (activeTab === "files" && detail && selectedVersion && deps === null && !loadingFiles) {
       loadFilesAndDeps();
+    }
+    if (activeTab === "addons" && detail && modAddons === null && !loadingAddons) {
+      loadingAddons = true;
+      api
+        .searchForgeAddons({ modId: detail.summary.id, perPage: 24 })
+        .then((r) => (modAddons = r.items))
+        .catch(() => (modAddons = []))
+        .finally(() => (loadingAddons = false));
     }
   });
 
@@ -313,6 +327,15 @@
         >
           {dict.detail.tabFiles}
         </button>
+        <button
+          role="tab"
+          aria-selected={activeTab === "addons"}
+          class="tab"
+          class:active={activeTab === "addons"}
+          onclick={() => (activeTab = "addons")}
+        >
+          {dict.detail.tabAddons}
+        </button>
       </div>
 
       <div class="tab-panel-body">
@@ -346,6 +369,29 @@
               <p class="muted">{dict.detail.noChangelog}</p>
             {/if}
           {/if}
+        {:else if activeTab === "addons"}
+          <div class="panel-box">
+            <h3>{dict.detail.tabAddons}</h3>
+            {#if loadingAddons}
+              <p class="muted">...</p>
+            {:else if !modAddons || modAddons.length === 0}
+              <p class="muted">{dict.detail.noAddons}</p>
+            {:else}
+              <div class="list-rows">
+                {#each modAddons as addon (addon.id)}
+                  <button class="item-row addon-row" onclick={() => onOpenAddon(addon.id)}>
+                    <span>{addon.name}</span>
+                    <div class="item-right">
+                      <span class="muted tabular">{formatNumber(addon.downloads)}</span>
+                      {#if addon.latestVersion}
+                        <span class="tag tabular">v{addon.latestVersion.version}</span>
+                      {/if}
+                    </div>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
         {:else}
           <div class="files-grid">
             <div class="panel-box">
@@ -695,6 +741,16 @@
     color: var(--ink-muted);
     font-size: 13px;
     margin: 0;
+  }
+
+  .addon-row {
+    width: 100%;
+    text-align: left;
+    color: var(--ink-primary);
+  }
+
+  .addon-row:hover {
+    background: var(--surface-elevated);
   }
 
   @media (max-width: 900px) {

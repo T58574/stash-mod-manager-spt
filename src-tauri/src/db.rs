@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::error::AppResult;
 use crate::models::{
     AppSettings, CacheStats, ConflictEntry, InstalledMod, ModDependencyRecord, ModFileRecord,
+    ModProfile,
 };
 
 pub struct Database {
@@ -58,7 +59,8 @@ impl Database {
 
             CREATE TABLE IF NOT EXISTS mods (
                 id TEXT PRIMARY KEY,
-                forge_id INTEGER UNIQUE,
+                item_kind TEXT NOT NULL DEFAULT 'mod',
+                forge_id INTEGER,
                 guid TEXT,
                 name TEXT NOT NULL,
                 slug TEXT,
@@ -74,7 +76,8 @@ impl Database {
                 enabled INTEGER NOT NULL DEFAULT 1,
                 source TEXT NOT NULL,
                 installed_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                UNIQUE(item_kind, forge_id)
             );
 
             CREATE TABLE IF NOT EXISTS mod_files (
@@ -99,6 +102,15 @@ impl Database {
                 PRIMARY KEY (mod_id, dep_name)
             );
 
+            CREATE TABLE IF NOT EXISTS profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                description TEXT,
+                enabled_mod_ids_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS api_cache (
                 cache_key TEXT PRIMARY KEY,
                 payload TEXT NOT NULL,
@@ -106,6 +118,61 @@ impl Database {
             );
             ",
         )?;
+
+        // Migrate v0.1.0 `mods` table (missing `item_kind`) while preserving all rows and files.
+        let has_item_kind: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(mods)")?;
+            let cols = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect::<Vec<_>>();
+            cols.iter().any(|c| c == "item_kind")
+        };
+
+        if !has_item_kind {
+            conn.execute_batch(
+                "
+                PRAGMA foreign_keys = OFF;
+                BEGIN TRANSACTION;
+                CREATE TABLE mods_v2 (
+                    id TEXT PRIMARY KEY,
+                    item_kind TEXT NOT NULL DEFAULT 'mod',
+                    forge_id INTEGER,
+                    guid TEXT,
+                    name TEXT NOT NULL,
+                    slug TEXT,
+                    author TEXT,
+                    version TEXT NOT NULL,
+                    version_id INTEGER,
+                    summary TEXT,
+                    thumbnail_url TEXT,
+                    detail_url TEXT,
+                    spt_constraint TEXT,
+                    fika_compat TEXT,
+                    layers_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    source TEXT NOT NULL,
+                    installed_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(item_kind, forge_id)
+                );
+                INSERT INTO mods_v2 (
+                    id, item_kind, forge_id, guid, name, slug, author, version, version_id,
+                    summary, thumbnail_url, detail_url, spt_constraint, fika_compat,
+                    layers_json, enabled, source, installed_at, updated_at
+                )
+                SELECT
+                    id, 'mod', forge_id, guid, name, slug, author, version, version_id,
+                    summary, thumbnail_url, detail_url, spt_constraint, fika_compat,
+                    layers_json, enabled, source, installed_at, updated_at
+                FROM mods;
+                DROP TABLE mods;
+                ALTER TABLE mods_v2 RENAME TO mods;
+                COMMIT;
+                PRAGMA foreign_keys = ON;
+                ",
+            )?;
+        }
         Ok(())
     }
 
@@ -235,11 +302,12 @@ impl Database {
 
         tx.execute(
             "INSERT INTO mods (
-                id, forge_id, guid, name, slug, author, version, version_id,
+                id, item_kind, forge_id, guid, name, slug, author, version, version_id,
                 summary, thumbnail_url, detail_url, spt_constraint, fika_compat,
                 layers_json, enabled, source, installed_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
             ON CONFLICT(id) DO UPDATE SET
+                item_kind = excluded.item_kind,
                 forge_id = excluded.forge_id,
                 guid = excluded.guid,
                 name = excluded.name,
@@ -258,6 +326,7 @@ impl Database {
                 updated_at = excluded.updated_at",
             params![
                 m.id,
+                m.item_kind,
                 m.forge_id,
                 m.guid,
                 m.name,
@@ -330,14 +399,89 @@ impl Database {
     }
 
     pub fn find_mod_by_forge_id(&self, forge_id: i64) -> AppResult<Option<String>> {
+        self.find_item_by_forge_id("mod", forge_id)
+    }
+
+    pub fn find_item_by_forge_id(&self, item_kind: &str, forge_id: i64) -> AppResult<Option<String>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.query_row(
-            "SELECT id FROM mods WHERE forge_id = ?1",
-            params![forge_id],
+            "SELECT id FROM mods WHERE item_kind = ?1 AND forge_id = ?2",
+            params![item_kind, forge_id],
             |r| r.get(0),
         )
         .optional()
         .map_err(Into::into)
+    }
+
+    pub fn relink_mod_metadata(
+        &self,
+        mod_id: &str,
+        forge_id: i64,
+        guid: Option<&str>,
+        name: &str,
+        slug: &str,
+        author: &str,
+        version: &str,
+        version_id: i64,
+        summary: Option<&str>,
+        thumbnail_url: Option<&str>,
+        detail_url: Option<&str>,
+        spt_constraint: Option<&str>,
+        fika_compat: Option<&str>,
+        deps: &[ModDependencyRecord],
+    ) -> AppResult<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE mods SET
+                item_kind = 'mod',
+                forge_id = ?1,
+                guid = ?2,
+                name = ?3,
+                slug = ?4,
+                author = ?5,
+                version = ?6,
+                version_id = ?7,
+                summary = ?8,
+                thumbnail_url = ?9,
+                detail_url = ?10,
+                spt_constraint = ?11,
+                fika_compat = ?12,
+                source = 'forge',
+                updated_at = ?13
+             WHERE id = ?14",
+            params![
+                forge_id,
+                guid,
+                name,
+                slug,
+                author,
+                version,
+                version_id,
+                summary,
+                thumbnail_url,
+                detail_url,
+                spt_constraint,
+                fika_compat,
+                now_iso_utc(),
+                mod_id,
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM mod_dependencies WHERE mod_id = ?1",
+            params![mod_id],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO mod_dependencies (mod_id, dep_forge_id, dep_guid, dep_name)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for d in deps {
+                stmt.execute(params![mod_id, d.forge_id, d.guid, d.name])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn find_mod_by_guid(&self, guid: &str) -> AppResult<Option<String>> {
@@ -504,7 +648,7 @@ impl Database {
         }
 
         let mut stmt = conn.prepare(
-            "SELECT id, forge_id, guid, name, slug, author, version, version_id,
+            "SELECT id, item_kind, forge_id, guid, name, slug, author, version, version_id,
                     summary, thumbnail_url, detail_url, spt_constraint, fika_compat,
                     layers_json, enabled, source, installed_at, updated_at
              FROM mods
@@ -512,30 +656,31 @@ impl Database {
         )?;
         let rows = stmt.query_map([], |r| {
             let id: String = r.get(0)?;
-            let layers_json: String = r.get(13)?;
+            let layers_json: String = r.get(14)?;
             let layers: Vec<String> = serde_json::from_str(&layers_json).unwrap_or_default();
             Ok(InstalledMod {
                 file_count: *file_counts.get(&id).unwrap_or(&0),
                 dependencies: deps_by_mod.remove(&id).unwrap_or_default(),
                 conflicts: conflict_paths_by_mod.remove(&id).unwrap_or_default(),
                 id,
-                forge_id: r.get(1)?,
-                guid: r.get(2)?,
-                name: r.get(3)?,
-                slug: r.get(4)?,
-                author: r.get(5)?,
-                version: r.get(6)?,
-                version_id: r.get(7)?,
-                summary: r.get(8)?,
-                thumbnail_url: r.get(9)?,
-                detail_url: r.get(10)?,
-                spt_constraint: r.get(11)?,
-                fika_compat: r.get(12)?,
+                item_kind: r.get(1)?,
+                forge_id: r.get(2)?,
+                guid: r.get(3)?,
+                name: r.get(4)?,
+                slug: r.get(5)?,
+                author: r.get(6)?,
+                version: r.get(7)?,
+                version_id: r.get(8)?,
+                summary: r.get(9)?,
+                thumbnail_url: r.get(10)?,
+                detail_url: r.get(11)?,
+                spt_constraint: r.get(12)?,
+                fika_compat: r.get(13)?,
                 layers,
-                enabled: r.get::<_, i64>(14)? != 0,
-                source: r.get(15)?,
-                installed_at: r.get(16)?,
-                updated_at: r.get(17)?,
+                enabled: r.get::<_, i64>(15)? != 0,
+                source: r.get(16)?,
+                installed_at: r.get(17)?,
+                updated_at: r.get(18)?,
             })
         })?;
         let mut out = Vec::new();
@@ -547,7 +692,7 @@ impl Database {
 
     pub fn installed_forge_ids_and_guids(&self) -> AppResult<(HashSet<i64>, HashSet<String>)> {
         let conn = self.conn.lock().expect("db mutex poisoned");
-        let mut stmt = conn.prepare("SELECT forge_id, guid FROM mods")?;
+        let mut stmt = conn.prepare("SELECT forge_id, guid FROM mods WHERE item_kind = 'mod'")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?)))?;
         let mut ids = HashSet::new();
         let mut guids = HashSet::new();
@@ -561,6 +706,82 @@ impl Database {
             }
         }
         Ok((ids, guids))
+    }
+
+    pub fn list_profiles(&self) -> AppResult<Vec<ModProfile>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, enabled_mod_ids_json, created_at, updated_at
+             FROM profiles ORDER BY lower(name) ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let ids_json: String = r.get(3)?;
+            let enabled_mod_ids: Vec<String> = serde_json::from_str(&ids_json).unwrap_or_default();
+            Ok(ModProfile {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                enabled_mod_ids,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_profile(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        enabled_mod_ids: &[String],
+    ) -> AppResult<ModProfile> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(crate::error::AppError::coded(
+                "INVALID_INPUT",
+                "Profile name cannot be empty.",
+            ));
+        }
+        let json = serde_json::to_string(enabled_mod_ids)?;
+        let now = now_iso_utc();
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO profiles (name, description, enabled_mod_ids_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(name) DO UPDATE SET
+                description = excluded.description,
+                enabled_mod_ids_json = excluded.enabled_mod_ids_json,
+                updated_at = excluded.updated_at",
+            params![trimmed, description, json, now],
+        )?;
+        let profile = conn.query_row(
+            "SELECT id, name, description, enabled_mod_ids_json, created_at, updated_at
+             FROM profiles WHERE name = ?1",
+            params![trimmed],
+            |r| {
+                let ids_json: String = r.get(3)?;
+                let ids: Vec<String> = serde_json::from_str(&ids_json).unwrap_or_default();
+                Ok(ModProfile {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    enabled_mod_ids: ids,
+                    created_at: r.get(4)?,
+                    updated_at: r.get(5)?,
+                })
+            },
+        )?;
+        Ok(profile)
+    }
+
+    pub fn delete_profile(&self, profile_id: i64) -> AppResult<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute("DELETE FROM profiles WHERE id = ?1", params![profile_id])?;
+        Ok(())
     }
 
     pub fn enabled_dependents(&self, target_mod_id: &str) -> AppResult<Vec<String>> {
@@ -622,4 +843,89 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     (y, m as u32, d as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_v1_schema_and_stores_profiles_and_addon_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE mods (
+                    id TEXT PRIMARY KEY,
+                    forge_id INTEGER UNIQUE,
+                    guid TEXT,
+                    name TEXT NOT NULL,
+                    slug TEXT,
+                    author TEXT,
+                    version TEXT NOT NULL,
+                    version_id INTEGER,
+                    summary TEXT,
+                    thumbnail_url TEXT,
+                    detail_url TEXT,
+                    spt_constraint TEXT,
+                    fika_compat TEXT,
+                    layers_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    source TEXT NOT NULL,
+                    installed_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO mods VALUES (
+                    'forge-1', 1, 'com.old.one', 'Old Mod', 'old-mod', 'Auth', '1.0.0', 10,
+                    NULL, NULL, NULL, '4.1.x', NULL, '[\"plugin\"]', 1, 'forge',
+                    '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+                );
+                ",
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        let list = db.list_mods().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].item_kind, "mod");
+
+        // Addon with forge_id = 1 must coexist with mod forge_id = 1.
+        let addon = InstalledMod {
+            id: "addon-1".to_string(),
+            item_kind: "addon".to_string(),
+            forge_id: Some(1),
+            guid: None,
+            name: "Addon One".to_string(),
+            slug: Some("addon-one".to_string()),
+            author: Some("Auth".to_string()),
+            version: "0.2.0".to_string(),
+            version_id: Some(20),
+            summary: None,
+            thumbnail_url: None,
+            detail_url: None,
+            spt_constraint: None,
+            fika_compat: None,
+            layers: vec!["server".to_string()],
+            file_count: 0,
+            enabled: true,
+            source: "forge".to_string(),
+            installed_at: now_iso_utc(),
+            updated_at: now_iso_utc(),
+            dependencies: Vec::new(),
+            conflicts: Vec::new(),
+        };
+        db.upsert_mod_with_files(&addon, &[], &[]).unwrap();
+        assert_eq!(db.list_mods().unwrap().len(), 2);
+
+        let prof = db
+            .save_profile("Solo", Some("Default"), &["forge-1".to_string()])
+            .unwrap();
+        assert_eq!(prof.enabled_mod_ids, vec!["forge-1".to_string()]);
+        assert_eq!(db.list_profiles().unwrap().len(), 1);
+        db.delete_profile(prof.id).unwrap();
+        assert!(db.list_profiles().unwrap().is_empty());
+    }
 }

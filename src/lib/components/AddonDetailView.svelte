@@ -1,0 +1,253 @@
+<script lang="ts">
+  import { ArrowLeft, Download, ExternalLink, RefreshCw, Code2, Package } from "@lucide/svelte";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { api, type ForgeAddonDetail, type InstalledMod } from "../api/backend";
+  import type { Dict } from "../i18n/en";
+  import { translateError } from "../i18n";
+  import { formatBytes, formatDate, formatNumber, isSafeHttpUrl, proxyForgeImg } from "../utils/format";
+  import { renderSafeMarkdown } from "../utils/markdown";
+  import HtmlDescription from "./HtmlDescription.svelte";
+
+  let {
+    dict,
+    lang,
+    addonId,
+    installedAddon,
+    installing,
+    onBack,
+    onInstallAddon,
+    onOpenParentMod,
+    onOpenLightbox,
+  }: {
+    dict: Dict;
+    lang: string;
+    addonId: number;
+    installedAddon: InstalledMod | undefined;
+    installing: boolean;
+    onBack: () => void;
+    onInstallAddon: (addonId: number, versionId: number) => void;
+    onOpenParentMod: (modId: number) => void;
+    onOpenLightbox: (images: string[], index: number) => void;
+  } = $props();
+
+  let detail = $state<ForgeAddonDetail | null>(null);
+  let loading = $state(true);
+  let errorMsg = $state<string | null>(null);
+  let selectedVersionId = $state(0);
+  let activeTab = $state<"overview" | "changelog">("overview");
+  let loadedId = $state(-1);
+
+  const selectedVersion = $derived(
+    detail?.versions.find((v) => v.id === selectedVersionId) ?? detail?.versions[0] ?? null
+  );
+
+  const gallery = $derived.by(() => {
+    if (!detail) return [];
+    const list: string[] = [];
+    if (detail.summary.thumbnail && isSafeHttpUrl(detail.summary.thumbnail)) {
+      list.push(detail.summary.thumbnail);
+    }
+    for (const u of detail.imageUrls) {
+      if (!list.includes(u)) list.push(u);
+    }
+    return list;
+  });
+
+  async function loadDetail(force = false) {
+    loading = true;
+    errorMsg = null;
+    try {
+      const res = await api.getForgeAddonDetail(addonId, force);
+      detail = res;
+      selectedVersionId = res.versions[0]?.id ?? 0;
+    } catch (e) {
+      errorMsg = translateError(lang, e);
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    if (addonId !== loadedId) {
+      loadedId = addonId;
+      activeTab = "overview";
+      loadDetail(false);
+    }
+  });
+
+  function openExt(url: string | null | undefined) {
+    if (url && isSafeHttpUrl(url)) openUrl(url).catch(() => {});
+  }
+</script>
+
+<div class="page">
+  <div class="top-bar">
+    <button class="btn btn-ghost btn-sm" onclick={onBack}>
+      <ArrowLeft size={15} />
+      <span>{dict.detail.back}</span>
+    </button>
+    {#if detail}
+      <button class="btn btn-ghost btn-sm" onclick={() => loadDetail(true)}>
+        <RefreshCw size={14} />
+        <span>{dict.detail.refresh}</span>
+      </button>
+    {/if}
+  </div>
+
+  <div class="scroll">
+    {#if loading}
+      <div class="state-box"><p>{dict.detail.loading}</p></div>
+    {:else if errorMsg}
+      <div class="state-box">
+        <h3>{errorMsg}</h3>
+        <button class="btn btn-secondary" onclick={() => loadDetail(true)}>{dict.detail.refresh}</button>
+      </div>
+    {:else if detail}
+      <section class="hero">
+        <div class="hero-thumb">
+          {#if detail.summary.thumbnail}
+            <button class="thumb-btn" onclick={() => onOpenLightbox(gallery, 0)}>
+              <img src={proxyForgeImg(detail.summary.thumbnail)} alt="" referrerpolicy="no-referrer" />
+            </button>
+          {:else}
+            <div class="thumb-empty"><Package size={30} /></div>
+          {/if}
+        </div>
+
+        <div class="hero-info">
+          <div class="title-line">
+            <h1>{detail.summary.name}</h1>
+            <span class="tag tag-accent">{dict.library.addonBadge}</span>
+          </div>
+
+          <div class="meta-line">
+            <span class="author">{detail.summary.ownerName}</span>
+            {#if detail.summary.modId && detail.summary.parentModName}
+              <button class="parent-link" onclick={() => onOpenParentMod(detail!.summary.modId!)}>
+                {dict.discover.addonFor}: {detail.summary.parentModName}
+              </button>
+            {:else if detail.summary.isDetached}
+              <span class="tag">{dict.discover.addonDetached}</span>
+            {/if}
+            <span class="dl tabular">
+              <Download size={13} />
+              {formatNumber(detail.summary.downloads)}
+            </span>
+          </div>
+
+          {#if detail.summary.teaser}
+            <p class="teaser">{detail.summary.teaser}</p>
+          {/if}
+
+          <div class="cta-row">
+            {#if detail.versions.length > 0}
+              <select class="field ver-select tabular" bind:value={selectedVersionId}>
+                {#each detail.versions as v (v.id)}
+                  <option value={v.id}>
+                    v{v.version}
+                    {v.contentLength ? ` (${formatBytes(v.contentLength)})` : ""}
+                  </option>
+                {/each}
+              </select>
+
+              <button
+                class="btn btn-primary"
+                disabled={installing || !selectedVersion}
+                onclick={() => selectedVersion && onInstallAddon(detail!.summary.id, selectedVersion.id)}
+              >
+                <Download size={15} />
+                <span>{installedAddon ? dict.detail.reinstall : dict.detail.install}</span>
+              </button>
+            {/if}
+            {#if installedAddon}
+              <span class="tag tag-live tabular">{dict.detail.installedAs} v{installedAddon.version}</span>
+            {/if}
+          </div>
+
+          <div class="ext-links">
+            {#if detail.summary.detailUrl}
+              <button class="ext-btn" onclick={() => openExt(detail!.summary.detailUrl)}>
+                <ExternalLink size={13} />
+                <span>{dict.detail.openOnForge}</span>
+              </button>
+            {/if}
+            {#each detail.sourceCodeLinks as link (link.url)}
+              <button class="ext-btn" onclick={() => openExt(link.url)}>
+                <Code2 size={13} />
+                <span>{link.label || dict.detail.sourceCode}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      </section>
+
+      <div class="tabs-bar" role="tablist">
+        <button role="tab" aria-selected={activeTab === "overview"} class="tab" class:active={activeTab === "overview"} onclick={() => (activeTab = "overview")}>
+          {dict.detail.tabOverview}
+        </button>
+        <button role="tab" aria-selected={activeTab === "changelog"} class="tab" class:active={activeTab === "changelog"} onclick={() => (activeTab = "changelog")}>
+          {dict.detail.tabChangelog}
+        </button>
+      </div>
+
+      <div class="tab-panel-body">
+        {#if activeTab === "overview"}
+          <HtmlDescription
+            html={detail.descriptionHtml}
+            emptyText={dict.detail.emptyDescription}
+            onImageClick={(src) => {
+              const i = gallery.indexOf(src);
+              onOpenLightbox(i >= 0 ? gallery : [src, ...gallery], Math.max(0, i));
+            }}
+          />
+        {:else if selectedVersion}
+          <div class="cl-meta tabular">
+            <strong>v{selectedVersion.version}</strong>
+            {#if selectedVersion.publishedAt}
+              <span>{formatDate(selectedVersion.publishedAt, lang)}</span>
+            {/if}
+            {#if selectedVersion.modVersionConstraint}
+              <span class="tag">{selectedVersion.modVersionConstraint}</span>
+            {/if}
+          </div>
+          {#if selectedVersion.description}
+            <div class="rich-doc">{@html renderSafeMarkdown(selectedVersion.description)}</div>
+          {:else}
+            <p class="muted">{dict.detail.noChangelog}</p>
+          {/if}
+        {/if}
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .page { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  .top-bar { display: flex; align-items: center; justify-content: space-between; padding: 14px 26px 10px; border-bottom: 1px solid var(--border-subtle); }
+  .scroll { flex: 1; overflow-y: auto; padding: 20px 26px 36px; display: flex; flex-direction: column; gap: 20px; }
+  .hero { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 22px; align-items: start; }
+  .hero-thumb { aspect-ratio: 16 / 9; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--surface-chassis); overflow: hidden; }
+  .thumb-btn { width: 100%; height: 100%; display: block; cursor: zoom-in; }
+  .thumb-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb-empty { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: var(--ink-muted); }
+  .hero-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .title-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 23px; font-weight: 600; color: var(--ink-primary); }
+  .meta-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+  .author { color: var(--ink-primary); font-weight: 500; }
+  .parent-link { color: var(--accent); text-decoration: underline; text-decoration-color: rgba(214, 158, 74, 0.45); font-size: 13px; }
+  .dl { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-muted); }
+  .teaser { margin: 0; font-size: 14px; color: var(--ink-secondary); max-width: 72ch; }
+  .cta-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .ver-select { min-width: 180px; }
+  .ext-links { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; }
+  .ext-btn { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-secondary); }
+  .ext-btn:hover { color: var(--accent); }
+  .tabs-bar { display: flex; gap: 4px; border-bottom: 1px solid var(--border-subtle); }
+  .tab { padding: 9px 16px; font-size: 13.5px; font-weight: 500; color: var(--ink-muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .cl-meta { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--ink-muted); margin-bottom: 12px; }
+  .cl-meta strong { color: var(--ink-primary); }
+  .muted { color: var(--ink-muted); font-size: 13px; margin: 0; }
+  @media (max-width: 900px) { .hero { grid-template-columns: 1fr; } }
+</style>

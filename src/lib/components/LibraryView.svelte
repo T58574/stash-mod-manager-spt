@@ -7,6 +7,10 @@
     FileText,
     ExternalLink,
     AlertTriangle,
+    Link2,
+    Download,
+    Upload,
+    Bookmark,
     X,
   } from "@lucide/svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
@@ -14,43 +18,65 @@
     ConflictEntry,
     InstalledMod,
     ModFileRecord,
+    ModProfile,
     RunningProcesses,
   } from "../api/backend";
   import type { Dict } from "../i18n/en";
-  import { formatBytes, isSafeHttpUrl, proxyForgeImg } from "../utils/format";
+  import { formatBytes, isSafeHttpUrl, pluralFiles, proxyForgeImg } from "../utils/format";
 
   type FilterKey = "all" | "enabled" | "disabled" | "conflicts";
 
   let {
     dict,
+    lang,
     mods,
+    profiles,
     conflicts,
     running,
     busyModId,
     onPickZip,
     onOpenDiscover,
     onOpenForgeMod,
+    onOpenForgeAddon,
     onToggleMod,
     onLoadDependents,
     onLoadFiles,
     onRemoveMod,
+    onRelinkMod,
+    onSaveProfile,
+    onApplyProfile,
+    onDeleteProfile,
+    onExportModlist,
+    onImportModlist,
   }: {
     dict: Dict;
+    lang: string;
     mods: InstalledMod[];
+    profiles: ModProfile[];
     conflicts: ConflictEntry[];
     running: RunningProcesses;
     busyModId: string | null;
     onPickZip: () => void;
     onOpenDiscover: () => void;
     onOpenForgeMod: (forgeId: number) => void;
+    onOpenForgeAddon: (addonId: number) => void;
     onToggleMod: (modId: string, enabled: boolean) => void;
     onLoadDependents: (modId: string) => Promise<string[]>;
     onLoadFiles: (modId: string) => Promise<ModFileRecord[]>;
     onRemoveMod: (modId: string, removeConfigs: boolean) => void;
+    onRelinkMod: (modId: string) => void;
+    onSaveProfile: (name: string) => Promise<void>;
+    onApplyProfile: (profileId: number) => Promise<void>;
+    onDeleteProfile: (profileId: number) => Promise<void>;
+    onExportModlist: () => void;
+    onImportModlist: () => void;
   } = $props();
 
   let search = $state("");
   let filter = $state<FilterKey>("all");
+  let selectedProfileId = $state(0);
+  let showSaveProfile = $state(false);
+  let profileName = $state("");
 
   let disablePrompt = $state<{ mod: InstalledMod; dependents: string[] } | null>(null);
   let removePrompt = $state<InstalledMod | null>(null);
@@ -110,12 +136,80 @@
   <header class="page-head">
     <h1>{dict.library.title}</h1>
     <div class="head-actions">
+      <button class="btn btn-secondary btn-sm" onclick={onImportModlist} title={dict.library.importList}>
+        <Upload size={14} />
+        <span>{dict.library.importList}</span>
+      </button>
+      {#if mods.length > 0}
+        <button class="btn btn-secondary btn-sm" onclick={onExportModlist} title={dict.library.exportList}>
+          <Download size={14} />
+          <span>{dict.library.exportList}</span>
+        </button>
+      {/if}
       <button class="btn btn-primary" onclick={onPickZip}>
         <Plus size={16} />
         <span>{dict.library.addZip}</span>
       </button>
     </div>
   </header>
+
+  {#if mods.length > 0}
+    <div class="profile-bar">
+      <span class="pf-label">
+        <Bookmark size={13} />
+        {dict.library.profilesLabel}
+      </span>
+      <select class="field pf-select" bind:value={selectedProfileId}>
+        <option value={0}>{dict.library.profileNone}</option>
+        {#each profiles as p (p.id)}
+          <option value={p.id}>{p.name} ({p.enabledModIds.length})</option>
+        {/each}
+      </select>
+      {#if selectedProfileId > 0}
+        <button class="btn btn-secondary btn-sm" onclick={() => onApplyProfile(selectedProfileId)}>
+          {dict.library.applyProfile}
+        </button>
+        <button
+          class="btn btn-ghost btn-icon"
+          title={dict.library.deleteProfile}
+          onclick={async () => {
+            const id = selectedProfileId;
+            selectedProfileId = 0;
+            await onDeleteProfile(id);
+          }}
+        >
+          <Trash2 size={14} />
+        </button>
+      {/if}
+      {#if showSaveProfile}
+        <form
+          class="pf-form"
+          onsubmit={async (e) => {
+            e.preventDefault();
+            if (!profileName.trim()) return;
+            await onSaveProfile(profileName.trim());
+            profileName = "";
+            showSaveProfile = false;
+          }}
+        >
+          <input
+            class="field pf-input"
+            bind:value={profileName}
+            placeholder={dict.library.profileNamePlaceholder}
+          />
+          <button class="btn btn-primary btn-sm" type="submit">OK</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick={() => (showSaveProfile = false)}>
+            {dict.library.cancel}
+          </button>
+        </form>
+      {:else}
+        <button class="btn btn-ghost btn-sm" onclick={() => (showSaveProfile = true)}>
+          <Plus size={13} />
+          <span>{dict.library.saveProfile}</span>
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   {#if anyRunning}
     <div class="banner banner-warn">
@@ -206,7 +300,14 @@
             <div class="row-main">
               <div class="row-title-line">
                 {#if mod.forgeId}
-                  <button class="mod-title-btn" onclick={() => onOpenForgeMod(mod.forgeId!)}>
+                  <button
+                    class="mod-title-btn"
+                    onclick={() =>
+                      mod.itemKind === "addon"
+                        ? onOpenForgeAddon(mod.forgeId!)
+                        : onOpenForgeMod(mod.forgeId!)
+                    }
+                  >
                     {mod.name}
                   </button>
                 {:else}
@@ -225,15 +326,30 @@
                 {#if mod.author}
                   <span class="meta-author">{mod.author}</span>
                 {/if}
-                <span class="tag">{mod.source === "forge" ? dict.library.forgeBadge : dict.library.localBadge}</span>
+                {#if mod.itemKind === "addon"}
+                  <span class="tag tag-accent">{dict.library.addonBadge}</span>
+                {:else}
+                  <span class="tag">{mod.source === "forge" ? dict.library.forgeBadge : dict.library.localBadge}</span>
+                {/if}
                 {#each mod.layers as layer (layer)}
                   <span class="tag tag-layer">{layerLabel(layer)}</span>
                 {/each}
-                <span class="meta-files tabular">{mod.fileCount} {dict.library.filesCount}</span>
+                <span class="meta-files tabular">{pluralFiles(mod.fileCount, lang)}</span>
               </div>
             </div>
 
             <div class="row-actions">
+              {#if mod.source !== "forge" && mod.itemKind === "mod"}
+                <button
+                  class="btn btn-secondary btn-sm"
+                  disabled={busyModId === mod.id}
+                  onclick={() => onRelinkMod(mod.id)}
+                  title={dict.library.relinkBtn}
+                >
+                  <Link2 size={13} />
+                  <span>{dict.library.relinkBtn}</span>
+                </button>
+              {/if}
               <button
                 class="btn btn-ghost btn-icon"
                 title={dict.library.filesTitle}
@@ -393,8 +509,51 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 20px 26px 14px;
+    padding: 20px 26px 12px;
     gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .profile-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 26px 10px;
+    flex-wrap: wrap;
+  }
+
+  .pf-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .pf-select {
+    min-height: 28px;
+    height: 28px;
+    font-size: 12.5px;
+  }
+
+  .pf-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pf-input {
+    min-height: 28px;
+    height: 28px;
+    width: 190px;
+    font-size: 12.5px;
   }
 
   h1 {

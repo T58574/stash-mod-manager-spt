@@ -4,6 +4,7 @@ mod db;
 mod error;
 mod forge;
 mod installer;
+mod logs;
 mod models;
 mod spt;
 
@@ -117,6 +118,18 @@ pub fn run() {
             commands::get_cache_stats,
             commands::clear_cache,
             commands::get_app_paths,
+            commands::relink_local_mod,
+            commands::list_profiles,
+            commands::save_profile,
+            commands::delete_profile,
+            commands::apply_profile,
+            commands::export_modlist,
+            commands::preview_import_modlist,
+            commands::search_forge_addons,
+            commands::get_forge_addon_detail,
+            commands::install_forge_addon,
+            commands::list_log_sources,
+            commands::read_log_source,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SPT Mod Manager");

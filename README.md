@@ -12,6 +12,9 @@ Built with Rust, Tauri v2, and Svelte 5 for low memory footprint, safe manifest-
 - **Forge catalog browser**: Search and filter by SPT version, category, and Fika compatibility. Full mod view renders sanitized HTML descriptions with interactive tabs, image lightbox, Markdown changelogs, resolved dependencies, and verified archive file trees.
 - **Local `.zip` drag-and-drop**: Normalizes single-folder wrapper archives, rejects path traversal (`zip-slip`), symlinks, and legacy 3.x layouts, and matches archives against Forge to fetch metadata, updates, and dependencies.
 - **Safe updates & rollback**: Checks `/api/v0/mods/updates`, preserves user-edited configs (detected via SHA-256 and config paths), checks for running `SPT.Server.exe` / `EscapeFromTarkov.exe` before mutating files, and rolls back failed transactions.
+- **Profiles & shareable mod lists**: Save/apply named mod profiles (e.g. Solo vs Fika) and export/import `spt-mod-manager/modlist@1` JSON lists with automatic Forge installation.
+- **Forge Addons & re-linking**: Browse and install Forge addons (`/api/v0/addons`) without ID collisions, and match already-installed local mods back to Forge using relevance search and archive path fallbacks.
+- **Log & error viewer**: Inspect tails of `BepInEx/LogOutput.log`, `SPT_Runtime/user/logs/Launcher.log`, newest server log, and EFT error logs with warning/error filtering and one-click copy.
 - **Built-in launch controls**: Start `SPT.Server.exe` and `SPT.Launcher.exe` directly with live process status.
 
 ## Requirements

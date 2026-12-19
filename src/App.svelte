@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { open as openDialog } from "@tauri-apps/plugin-dialog";
+  import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { Upload } from "@lucide/svelte";
+  import { Upload, X } from "@lucide/svelte";
 
   import {
     api,
     type AppSettings,
     type ConflictEntry,
     type ForgeDependencyItem,
+    type ImportModlistPlan,
     type InstallMetaInput,
     type InstalledMod,
+    type ModProfile,
     type RunningProcesses,
     type SptInspection,
     type UpdateCheckEntry,
@@ -22,7 +24,9 @@
   import LibraryView from "./lib/components/LibraryView.svelte";
   import DiscoverView from "./lib/components/DiscoverView.svelte";
   import ModDetailView from "./lib/components/ModDetailView.svelte";
+  import AddonDetailView from "./lib/components/AddonDetailView.svelte";
   import UpdatesView from "./lib/components/UpdatesView.svelte";
+  import LogsView from "./lib/components/LogsView.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import InstallModal, { type InstallModalPayload } from "./lib/components/InstallModal.svelte";
   import Lightbox from "./lib/components/Lightbox.svelte";
@@ -32,10 +36,15 @@
   let inspection = $state<SptInspection | null>(null);
   let activePage = $state<PageId>("installed");
   let detailModId = $state<number | null>(null);
+  let detailAddonId = $state<number | null>(null);
 
   let installedMods = $state<InstalledMod[]>([]);
+  let profiles = $state<ModProfile[]>([]);
   let conflicts = $state<ConflictEntry[]>([]);
   let running = $state<RunningProcesses>({ server: false, launcher: false, game: false });
+
+  let importPlan = $state<ImportModlistPlan | null>(null);
+  let importBusy = $state(false);
 
   let updatesData = $state<UpdatesResponse | null>(null);
   let updatesLoading = $state(false);
@@ -57,7 +66,7 @@
     settings?.sptVersionOverride?.trim() || inspection?.detectedVersion || null
   );
   const activeConflictCount = $derived(conflicts.filter((c) => c.active).length);
-  const hasForgeMods = $derived(installedMods.some((m) => m.forgeId !== null));
+  const hasForgeMods = $derived(installedMods.some((m) => m.itemKind === "mod" && m.forgeId !== null));
 
   function notify(kind: ToastItem["kind"], text: string) {
     const id = nextToastId++;
@@ -73,12 +82,14 @@
 
   async function refreshLibrary() {
     try {
-      const [mods, confs] = await Promise.all([
+      const [mods, confs, profs] = await Promise.all([
         api.listInstalledMods(),
         api.listConflicts(),
+        api.listProfiles(),
       ]);
       installedMods = mods;
       conflicts = confs;
+      profiles = profs;
     } catch (e) {
       notify("error", translateError(lang, e));
     }
@@ -342,16 +353,149 @@
     }
   }
 
+  async function handleRelinkMod(modId: string) {
+    busyModId = modId;
+    try {
+      const res = await api.relinkLocalMod(modId);
+      await refreshLibrary();
+      if (!res.matched) {
+        notify("info", dict.library.relinkNotFound);
+      } else if (res.missingDependencies.length > 0) {
+        const names = res.missingDependencies.map((d) => d.name).join(", ");
+        notify("warn", `${dict.library.relinkSuccess}. ${dict.library.relinkMissingDeps} ${names}`);
+      } else {
+        notify("success", `${dict.library.relinkSuccess}: ${res.modRecord?.name ?? ""}`);
+      }
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    } finally {
+      busyModId = null;
+    }
+  }
+
+  async function handleSaveProfile(name: string) {
+    try {
+      await api.saveProfile(name);
+      await refreshLibrary();
+      notify("success", `${dict.library.profileSaved}: ${name}`);
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    }
+  }
+
+  async function handleApplyProfile(profileId: number) {
+    try {
+      const res = await api.applyProfile(profileId);
+      await refreshLibrary();
+      if (res.errors.length > 0) {
+        notify("warn", `${res.profileName}: ${res.errors[0]}`);
+      } else {
+        notify("success", `${dict.library.profileApplied}: ${res.profileName}`);
+      }
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    }
+  }
+
+  async function handleDeleteProfile(profileId: number) {
+    try {
+      await api.deleteProfile(profileId);
+      await refreshLibrary();
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    }
+  }
+
+  async function handleExportModlist() {
+    const dest = await saveDialog({
+      defaultPath: "spt-modlist.json",
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (!dest) return;
+    try {
+      const count = await api.exportModlist(dest);
+      notify("success", `${dict.library.exportedToast} (${count})`);
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    }
+  }
+
+  async function handleImportModlist() {
+    const src = await openDialog({
+      multiple: false,
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (typeof src !== "string" || !src) return;
+    try {
+      importPlan = await api.previewImportModlist(src);
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    }
+  }
+
+  async function handleConfirmImport() {
+    if (!importPlan) return;
+    const toInstall = importPlan.items.filter(
+      (i) => i.status === "available" && i.entry.forgeId !== null
+    );
+    importBusy = true;
+    try {
+      for (const item of toInstall) {
+        if (item.entry.itemKind === "addon") {
+          await api.installForgeAddon(
+            item.entry.forgeId!,
+            item.entry.versionId ?? undefined,
+            true
+          );
+        } else {
+          await api.installForgeMod(
+            item.entry.forgeId!,
+            item.entry.versionId ?? undefined,
+            true,
+            true
+          );
+        }
+      }
+      importPlan = null;
+      await refreshLibrary();
+      updatesData = null;
+      notify("success", `${dict.library.importDone}: ${toInstall.length}`);
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    } finally {
+      importBusy = false;
+    }
+  }
+
+  async function handleInstallAddon(addonId: number, versionId: number) {
+    installBusy = true;
+    try {
+      const res = await api.installForgeAddon(addonId, versionId, true);
+      await refreshLibrary();
+      notify("success", `${dict.installModal.installSuccess}: ${res.modRecord.name}`);
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    } finally {
+      installBusy = false;
+    }
+  }
+
   function openForgeMod(forgeId: number) {
+    detailAddonId = null;
     detailModId = forgeId;
     activePage = "discover";
   }
 
+  function openForgeAddon(addonId: number) {
+    detailModId = null;
+    detailAddonId = addonId;
+    activePage = "discover";
+  }
+
   function handleNavigate(page: PageId) {
-    if (page !== "discover") {
+    if (page !== "discover" || detailModId !== null || detailAddonId !== null) {
       detailModId = null;
-    } else if (activePage === "discover" && detailModId !== null) {
-      detailModId = null;
+      detailAddonId = null;
     }
     activePage = page;
   }
@@ -389,28 +533,50 @@
       {#if activePage === "installed"}
         <LibraryView
           {dict}
+          {lang}
           mods={installedMods}
+          {profiles}
           {conflicts}
           {running}
           {busyModId}
           onPickZip={handlePickZip}
           onOpenDiscover={() => handleNavigate("discover")}
           onOpenForgeMod={openForgeMod}
+          onOpenForgeAddon={openForgeAddon}
           onToggleMod={handleToggleMod}
           onLoadDependents={api.getModDependents}
           onLoadFiles={api.getModFilesList}
           onRemoveMod={handleRemoveMod}
+          onRelinkMod={handleRelinkMod}
+          onSaveProfile={handleSaveProfile}
+          onApplyProfile={handleApplyProfile}
+          onDeleteProfile={handleDeleteProfile}
+          onExportModlist={handleExportModlist}
+          onImportModlist={handleImportModlist}
         />
       {:else if activePage === "discover"}
-        {#if detailModId !== null}
+        {#if detailAddonId !== null}
+          <AddonDetailView
+            {dict}
+            {lang}
+            addonId={detailAddonId}
+            installedAddon={installedMods.find((m) => m.itemKind === "addon" && m.forgeId === detailAddonId)}
+            installing={installBusy}
+            onBack={() => (detailAddonId = null)}
+            onInstallAddon={handleInstallAddon}
+            onOpenParentMod={openForgeMod}
+            onOpenLightbox={(images, index) => (lightbox = { images, index })}
+          />
+        {:else if detailModId !== null}
           <ModDetailView
             {dict}
             {lang}
             modId={detailModId}
-            installedMod={installedMods.find((m) => m.forgeId === detailModId)}
+            installedMod={installedMods.find((m) => m.itemKind === "mod" && m.forgeId === detailModId)}
             installing={installBusy}
             onBack={() => (detailModId = null)}
             onRequestInstall={handleRequestForgeInstall}
+            onOpenAddon={openForgeAddon}
             onOpenLightbox={(images, index) => (lightbox = { images, index })}
           />
         {:else}
@@ -420,7 +586,14 @@
             sptVersion={effectiveVersion}
             defaultFikaOnly={settings.fikaOnly}
             {installedMods}
-            onSelectMod={(id) => (detailModId = id)}
+            onSelectMod={(id) => {
+              detailAddonId = null;
+              detailModId = id;
+            }}
+            onSelectAddon={(id) => {
+              detailModId = null;
+              detailAddonId = id;
+            }}
           />
         {/if}
       {:else if activePage === "updates"}
@@ -435,6 +608,13 @@
           onUpdateOne={handleUpdateOne}
           onUpdateAll={handleUpdateAll}
           onOpenForgeMod={openForgeMod}
+        />
+      {:else if activePage === "logs"}
+        <LogsView
+          {dict}
+          {lang}
+          sptRoot={settings.sptRoot}
+          onNotify={notify}
         />
       {:else}
         <SettingsView
@@ -477,6 +657,54 @@
     onClose={() => (lightbox = null)}
     onChangeIndex={(i) => lightbox && (lightbox = { ...lightbox, index: i })}
   />
+{/if}
+
+{#if importPlan}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={() => !importBusy && (importPlan = null)}>
+    <div class="modal-panel" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+      <div class="imp-head">
+        <h2>{dict.library.importTitle}</h2>
+        <button class="btn btn-ghost btn-icon" disabled={importBusy} onclick={() => (importPlan = null)} aria-label="Close">
+          <X size={16} />
+        </button>
+      </div>
+      <div class="imp-body">
+        {#if importPlan.items.length === 0}
+          <p class="imp-muted">{dict.library.importEmpty}</p>
+        {:else}
+          {#each importPlan.items as item (`${item.entry.itemKind}-${item.entry.forgeId ?? item.entry.name}`)}
+            <div class="imp-row">
+              <div class="imp-info">
+                <strong>{item.entry.name}</strong>
+                <span class="imp-muted tabular">v{item.entry.version}</span>
+              </div>
+              {#if item.status === "installed"}
+                <span class="tag tag-live">{dict.library.importInstalled}</span>
+              {:else if item.status === "available"}
+                <span class="tag tag-accent">{dict.library.importAvailable}</span>
+              {:else}
+                <span class="tag">{dict.library.importLocalOnly}</span>
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      </div>
+      <div class="imp-foot">
+        <button class="btn btn-secondary" disabled={importBusy} onclick={() => (importPlan = null)}>
+          {dict.library.cancel}
+        </button>
+        <button
+          class="btn btn-primary"
+          disabled={importBusy || !importPlan.items.some((i) => i.status === "available")}
+          onclick={handleConfirmImport}
+        >
+          {importBusy ? dict.installModal.installing : dict.library.importInstallMissing}
+        </button>
+      </div>
+    </div>
+  </div>
 {/if}
 
 <ToastHost {toasts} onDismiss={dismissToast} />
@@ -542,5 +770,60 @@
     margin: 0;
     font-size: 13px;
     color: var(--ink-secondary);
+  }
+
+  .imp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 15px 20px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .imp-head h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .imp-body {
+    padding: 14px 20px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 55vh;
+  }
+
+  .imp-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    background: var(--surface-bench);
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+  }
+
+  .imp-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .imp-muted {
+    color: var(--ink-muted);
+    font-size: 12px;
+  }
+
+  .imp-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--surface-bench);
   }
 </style>

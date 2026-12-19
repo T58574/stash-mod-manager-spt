@@ -46,6 +46,7 @@ export interface ModFileRecord {
 
 export interface InstalledMod {
   id: string;
+  itemKind: string;
   forgeId: number | null;
   guid: string | null;
   name: string;
@@ -231,6 +232,7 @@ export interface ForgeInstallPlan {
 }
 
 export interface InstallMetaInput {
+  itemKind?: string;
   forgeId: number | null;
   guid: string | null;
   name: string;
@@ -314,6 +316,114 @@ export interface ForgeSearchParams {
   perPage?: number;
 }
 
+export interface ModProfile {
+  id: number;
+  name: string;
+  description: string | null;
+  enabledModIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProfileSwitchResult {
+  profileName: string;
+  enabledCount: number;
+  disabledCount: number;
+  errors: string[];
+}
+
+export interface ExportedModEntry {
+  itemKind: string;
+  forgeId: number | null;
+  guid: string | null;
+  name: string;
+  version: string;
+  versionId: number | null;
+  enabled: boolean;
+  source: string;
+}
+
+export interface ImportModlistItem {
+  entry: ExportedModEntry;
+  status: string;
+  installedModId: string | null;
+}
+
+export interface ImportModlistPlan {
+  sptVersion: string | null;
+  items: ImportModlistItem[];
+  running: RunningProcesses;
+}
+
+export interface ForgeAddonVersion {
+  id: number;
+  version: string;
+  description: string | null;
+  link: string | null;
+  contentLength: number | null;
+  modVersionConstraint: string | null;
+  downloads: number;
+  publishedAt: string | null;
+}
+
+export interface ForgeAddonSummary {
+  id: number;
+  name: string;
+  slug: string;
+  teaser: string | null;
+  thumbnail: string | null;
+  downloads: number;
+  detailUrl: string | null;
+  modId: number | null;
+  parentModName: string | null;
+  ownerName: string;
+  isDetached: boolean;
+  latestVersion: ForgeAddonVersion | null;
+}
+
+export interface ForgeAddonDetail {
+  summary: ForgeAddonSummary;
+  descriptionHtml: string;
+  imageUrls: string[];
+  license: ForgeLicense | null;
+  sourceCodeLinks: ForgeSourceLink[];
+  versions: ForgeAddonVersion[];
+  fromCache: boolean;
+}
+
+export interface ForgeAddonSearchResponse {
+  items: ForgeAddonSummary[];
+  currentPage: number;
+  lastPage: number;
+  total: number;
+  perPage: number;
+  fromCache: boolean;
+}
+
+export interface LogSourceInfo {
+  id: string;
+  label: string;
+  path: string;
+  size: number;
+  modifiedAt: number;
+  exists: boolean;
+}
+
+export interface LogContentResponse {
+  source: LogSourceInfo;
+  lines: string[];
+  truncated: boolean;
+  errorCount: number;
+  warnCount: number;
+}
+
+export interface RelinkModResult {
+  matched: boolean;
+  modRecord: InstalledMod | null;
+  confidence: string;
+  missingDependencies: ForgeDependencyItem[];
+}
+
 export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>("save_settings", { settings }),
@@ -369,4 +479,34 @@ export const api = {
   getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
   clearCache: (clearBackups: boolean) => invoke<CacheStats>("clear_cache", { clearBackups }),
   getAppPaths: () => invoke<AppPaths>("get_app_paths"),
+  relinkLocalMod: (modId: string) => invoke<RelinkModResult>("relink_local_mod", { modId }),
+  listProfiles: () => invoke<ModProfile[]>("list_profiles"),
+  saveProfile: (name: string, description?: string) =>
+    invoke<ModProfile>("save_profile", { name, description }),
+  deleteProfile: (profileId: number) => invoke<void>("delete_profile", { profileId }),
+  applyProfile: (profileId: number) => invoke<ProfileSwitchResult>("apply_profile", { profileId }),
+  exportModlist: (destPath: string) => invoke<number>("export_modlist", { destPath }),
+  previewImportModlist: (srcPath: string) =>
+    invoke<ImportModlistPlan>("preview_import_modlist", { srcPath }),
+  searchForgeAddons: (params: {
+    query?: string;
+    modId?: number;
+    sort?: string;
+    page?: number;
+    perPage?: number;
+  }) =>
+    invoke<ForgeAddonSearchResponse>("search_forge_addons", {
+      query: params.query,
+      modId: params.modId,
+      sort: params.sort,
+      page: params.page,
+      perPage: params.perPage,
+    }),
+  getForgeAddonDetail: (addonId: number, forceRefresh = false) =>
+    invoke<ForgeAddonDetail>("get_forge_addon_detail", { addonId, forceRefresh }),
+  installForgeAddon: (addonId: number, versionId: number | undefined, overwriteConflicts: boolean) =>
+    invoke<InstallResult>("install_forge_addon", { addonId, versionId, overwriteConflicts }),
+  listLogSources: () => invoke<LogSourceInfo[]>("list_log_sources"),
+  readLogSource: (sourceId: string, maxLines = 600) =>
+    invoke<LogContentResponse>("read_log_source", { sourceId, maxLines }),
 };

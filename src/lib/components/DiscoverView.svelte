@@ -2,6 +2,7 @@
   import { Search, Download, ChevronLeft, ChevronRight, Package, WifiOff } from "@lucide/svelte";
   import {
     api,
+    type ForgeAddonSummary,
     type ForgeCategory,
     type ForgeModSummary,
     type ForgeSptVersion,
@@ -18,6 +19,7 @@
     defaultFikaOnly,
     installedMods,
     onSelectMod,
+    onSelectAddon,
   }: {
     dict: Dict;
     lang: string;
@@ -25,8 +27,10 @@
     defaultFikaOnly: boolean;
     installedMods: InstalledMod[];
     onSelectMod: (modId: number) => void;
+    onSelectAddon: (addonId: number) => void;
   } = $props();
 
+  let catalogTab = $state<"mods" | "addons">("mods");
   let query = $state("");
   let selectedSpt = $state("init");
   let categoryId = $state(0);
@@ -37,16 +41,28 @@
   let categories = $state<ForgeCategory[]>([]);
   let sptVersions = $state<ForgeSptVersion[]>([]);
   let items = $state<ForgeModSummary[]>([]);
+  let addons = $state<ForgeAddonSummary[]>([]);
   let total = $state(0);
   let lastPage = $state(1);
   let fromCache = $state(false);
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
   let booted = $state(false);
-  let brokenThumbs = $state<Record<number, boolean>>({});
+  let brokenThumbs = $state<Record<string, boolean>>({});
 
   const installedIds = $derived(
-    new Set(installedMods.map((m) => m.forgeId).filter((x): x is number => x !== null))
+    new Set(
+      installedMods
+        .filter((m) => m.itemKind === "mod" && m.forgeId !== null)
+        .map((m) => m.forgeId!)
+    )
+  );
+  const installedAddonIds = $derived(
+    new Set(
+      installedMods
+        .filter((m) => m.itemKind === "addon" && m.forgeId !== null)
+        .map((m) => m.forgeId!)
+    )
   );
 
   const minorVer = $derived(minorBranch(sptVersion));
@@ -71,26 +87,50 @@
     loading = true;
     errorMsg = null;
     try {
-      const res = await api.searchForgeMods({
-        query: query.trim() || undefined,
-        sptVersion: selectedSpt === "all" || selectedSpt === "init" ? undefined : selectedSpt,
-        categoryId: categoryId > 0 ? categoryId : undefined,
-        fikaOnly: fikaOnly || undefined,
-        sort,
-        page: targetPage,
-        perPage: 24,
-      });
-      items = res.items;
-      page = res.currentPage;
-      lastPage = Math.max(1, res.lastPage);
-      total = res.total;
-      fromCache = res.fromCache;
+      if (catalogTab === "addons") {
+        const res = await api.searchForgeAddons({
+          query: query.trim() || undefined,
+          sort,
+          page: targetPage,
+          perPage: 24,
+        });
+        addons = res.items;
+        items = [];
+        page = res.currentPage;
+        lastPage = Math.max(1, res.lastPage);
+        total = res.total;
+        fromCache = res.fromCache;
+      } else {
+        const res = await api.searchForgeMods({
+          query: query.trim() || undefined,
+          sptVersion: selectedSpt === "all" || selectedSpt === "init" ? undefined : selectedSpt,
+          categoryId: categoryId > 0 ? categoryId : undefined,
+          fikaOnly: fikaOnly || undefined,
+          sort,
+          page: targetPage,
+          perPage: 24,
+        });
+        items = res.items;
+        addons = [];
+        page = res.currentPage;
+        lastPage = Math.max(1, res.lastPage);
+        total = res.total;
+        fromCache = res.fromCache;
+      }
     } catch (e) {
       errorMsg = translateError(lang, e);
       items = [];
+      addons = [];
     } finally {
       loading = false;
     }
+  }
+
+  function switchCatalog(next: "mods" | "addons") {
+    if (catalogTab === next) return;
+    catalogTab = next;
+    page = 1;
+    loadPage(1);
   }
 
   function handleSearch(e: Event) {
@@ -102,6 +142,14 @@
 <div class="page">
   <header class="page-head">
     <h1>{dict.discover.title}</h1>
+    <div class="cat-seg">
+      <button class="cat-tab" class:active={catalogTab === "mods"} onclick={() => switchCatalog("mods")}>
+        {dict.discover.tabMods}
+      </button>
+      <button class="cat-tab" class:active={catalogTab === "addons"} onclick={() => switchCatalog("addons")}>
+        {dict.discover.tabAddons}
+      </button>
+    </div>
     {#if total > 0 && !loading}
       <span class="total-label tabular">{formatNumber(total)}</span>
     {/if}
@@ -118,39 +166,45 @@
       />
     </div>
 
-    <select class="field" bind:value={selectedSpt} onchange={() => loadPage(1)}>
-      <option value="all">{dict.discover.sptAll}</option>
-      {#if minorVer}
-        <option value={minorVer}>{dict.discover.sptMinor} {minorVer}</option>
-      {/if}
-      {#if sptVersion}
-        <option value={sptVersion}>{dict.discover.sptExact} {sptVersion}</option>
-      {/if}
-      {#each sptVersions.slice(0, 12) as v (v.id)}
-        {#if v.version !== sptVersion}
-          <option value={v.version}>{v.version}</option>
+    {#if catalogTab === "mods"}
+      <select class="field" bind:value={selectedSpt} onchange={() => loadPage(1)}>
+        <option value="all">{dict.discover.sptAll}</option>
+        {#if minorVer}
+          <option value={minorVer}>{dict.discover.sptMinor} {minorVer}</option>
         {/if}
-      {/each}
-    </select>
+        {#if sptVersion}
+          <option value={sptVersion}>{dict.discover.sptExact} {sptVersion}</option>
+        {/if}
+        {#each sptVersions.slice(0, 12) as v (v.id)}
+          {#if v.version !== sptVersion}
+            <option value={v.version}>{v.version}</option>
+          {/if}
+        {/each}
+      </select>
 
-    <select class="field" bind:value={categoryId} onchange={() => loadPage(1)}>
-      <option value={0}>{dict.discover.categoryAll}</option>
-      {#each categories as cat (cat.id)}
-        <option value={cat.id}>{cat.title}</option>
-      {/each}
-    </select>
+      <select class="field" bind:value={categoryId} onchange={() => loadPage(1)}>
+        <option value={0}>{dict.discover.categoryAll}</option>
+        {#each categories as cat (cat.id)}
+          <option value={cat.id}>{cat.title}</option>
+        {/each}
+      </select>
+    {/if}
 
     <select class="field" bind:value={sort} onchange={() => loadPage(1)}>
       <option value="-downloads">{dict.discover.sortDownloads}</option>
       <option value="-updated_at">{dict.discover.sortUpdated}</option>
       <option value="-published_at">{dict.discover.sortPublished}</option>
-      <option value="-endorsements_count">{dict.discover.sortEndorsements}</option>
+      {#if catalogTab === "mods"}
+        <option value="-endorsements_count">{dict.discover.sortEndorsements}</option>
+      {/if}
     </select>
 
-    <label class="fika-toggle">
-      <input type="checkbox" bind:checked={fikaOnly} onchange={() => loadPage(1)} />
-      <span>{dict.discover.fikaOnly}</span>
-    </label>
+    {#if catalogTab === "mods"}
+      <label class="fika-toggle">
+        <input type="checkbox" bind:checked={fikaOnly} onchange={() => loadPage(1)} />
+        <span>{dict.discover.fikaOnly}</span>
+      </label>
+    {/if}
 
     <button class="btn btn-secondary" type="submit">{dict.discover.searchBtn}</button>
   </form>
@@ -181,23 +235,88 @@
           {dict.detail.refresh}
         </button>
       </div>
-    {:else if items.length === 0}
+    {:else if (catalogTab === "mods" ? items.length : addons.length) === 0}
       <div class="state-box">
         <h3>{dict.discover.emptyTitle}</h3>
         <p>{dict.discover.emptyBody}</p>
       </div>
+    {:else if catalogTab === "addons"}
+      <div class="grid">
+        {#each addons as addon (addon.id)}
+          <button class="card" onclick={() => onSelectAddon(addon.id)}>
+            <div class="card-media">
+              {#if addon.thumbnail && !brokenThumbs[`a-${addon.id}`]}
+                <img
+                  src={proxyForgeImg(addon.thumbnail)}
+                  alt=""
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                  onerror={() => (brokenThumbs[`a-${addon.id}`] = true)}
+                />
+              {:else}
+                <div class="media-empty"><Package size={24} /></div>
+              {/if}
+              {#if installedAddonIds.has(addon.id)}
+                <span class="corner-tag tag tag-live">{dict.discover.installedTag}</span>
+              {/if}
+            </div>
+
+            <div class="card-body">
+              <div class="card-title">{addon.name}</div>
+              <div class="card-author">
+                {addon.ownerName}{#if addon.parentModName} ({addon.parentModName}){/if}
+              </div>
+              <p class="card-teaser">{addon.teaser ?? ""}</p>
+              <div class="card-foot">
+                <span class="dl tabular">
+                  <Download size={12} />
+                  {formatNumber(addon.downloads)}
+                </span>
+                <div class="foot-tags">
+                  <span class="tag tag-accent">{dict.library.addonBadge}</span>
+                  {#if addon.latestVersion}
+                    <span class="tag tabular">v{addon.latestVersion.version}</span>
+                  {/if}
+                </div>
+              </div>
+            </div>
+          </button>
+        {/each}
+      </div>
+
+      {#if lastPage > 1}
+        <div class="pager">
+          <button
+            class="btn btn-secondary btn-sm"
+            disabled={page <= 1}
+            onclick={() => loadPage(page - 1)}
+          >
+            <ChevronLeft size={14} />
+            <span>{dict.discover.prevPage}</span>
+          </button>
+          <span class="pager-label tabular">{dict.discover.pageOf} {page} / {lastPage}</span>
+          <button
+            class="btn btn-secondary btn-sm"
+            disabled={page >= lastPage}
+            onclick={() => loadPage(page + 1)}
+          >
+            <span>{dict.discover.nextPage}</span>
+            <ChevronRight size={14} />
+          </button>
+        </div>
+      {/if}
     {:else}
       <div class="grid">
         {#each items as mod (mod.id)}
           <button class="card" onclick={() => onSelectMod(mod.id)}>
             <div class="card-media">
-              {#if mod.thumbnail && !brokenThumbs[mod.id]}
+              {#if mod.thumbnail && !brokenThumbs[`m-${mod.id}`]}
                 <img
                   src={proxyForgeImg(mod.thumbnail)}
                   alt=""
                   loading="lazy"
                   referrerpolicy="no-referrer"
-                  onerror={() => (brokenThumbs[mod.id] = true)}
+                  onerror={() => (brokenThumbs[`m-${mod.id}`] = true)}
                 />
               {:else}
                 <div class="media-empty"><Package size={24} /></div>
@@ -265,9 +384,31 @@
 
   .page-head {
     display: flex;
-    align-items: baseline;
-    gap: 10px;
+    align-items: center;
+    gap: 14px;
     padding: 20px 26px 12px;
+  }
+
+  .cat-seg {
+    display: inline-flex;
+    background: var(--surface-chassis);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .cat-tab {
+    padding: 4px 12px;
+    border-radius: 3px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-muted);
+  }
+
+  .cat-tab.active {
+    background: var(--surface-elevated);
+    color: var(--ink-primary);
   }
 
   h1 {

@@ -5,18 +5,22 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
 use crate::archive::inspect_zip;
-use crate::db::{now_unix, Database};
+use crate::db::{now_iso_utc, now_unix, Database};
 use crate::error::{AppError, AppResult};
 use crate::forge::ForgeClient;
 use crate::installer::{
     backups_dir, detect_conflicts, dir_size, install_from_zip, manager_dir, staging_dir,
     toggle_mod, uninstall_mod,
 };
+use crate::logs::{list_log_sources as scan_log_sources, read_log_tail};
 use crate::models::{
-    AppSettings, CacheStats, ConflictEntry, ForgeCategory, ForgeDependencyItem, ForgeInstallPlan,
-    ForgeModDetail, ForgeSearchParams, ForgeSearchResponse, ForgeSptVersion, InstallMetaInput,
-    InstallResult, InstalledMod, LocalMatchResult, ModDependencyRecord, RunningProcesses,
-    SptInspection, ToggleResult, UninstallResult, UpdatesResponse,
+    AppSettings, CacheStats, ConflictEntry, ExportedModEntry, ForgeAddonDetail,
+    ForgeAddonSearchResponse, ForgeCategory, ForgeDependencyItem, ForgeInstallPlan,
+    ForgeModDetail, ForgeSearchParams, ForgeSearchResponse, ForgeSptVersion, ImportModlistItem,
+    ImportModlistPlan, InstallMetaInput, InstallResult, InstalledMod, LocalMatchResult,
+    LogContentResponse, LogSourceInfo, ModDependencyRecord, ModProfile, ModlistExport,
+    ProfileSwitchResult, RelinkModResult, RunningProcesses, SptInspection, ToggleResult,
+    UninstallResult, UpdatesResponse,
 };
 use crate::spt::{
     check_running_processes, detect_spt_roots, inspect_spt_root, launch_spt_launcher,
@@ -280,6 +284,7 @@ pub async fn install_forge_mod(
                 state.forge.download_archive(&dep_url, &zip_path).await?;
                 let dep_detail = state.forge.get_mod_detail(&state.db, dep.id, false).await.ok();
                 let dep_meta = InstallMetaInput {
+                    item_kind: "mod".to_string(),
                     forge_id: Some(dep.id),
                     guid: dep.guid.clone(),
                     name: dep.name.clone(),
@@ -332,6 +337,7 @@ pub async fn install_forge_mod(
             .collect();
 
         let meta = InstallMetaInput {
+            item_kind: "mod".to_string(),
             forge_id: Some(detail.summary.id),
             guid: detail.summary.guid.clone(),
             name: detail.summary.name.clone(),
@@ -441,6 +447,7 @@ pub async fn install_local_archive(
                 state.forge.download_archive(&dep_url, &dep_zip).await?;
                 let dep_detail = state.forge.get_mod_detail(&state.db, dep.id, false).await.ok();
                 let dep_meta = InstallMetaInput {
+                    item_kind: "mod".to_string(),
                     forge_id: Some(dep.id),
                     guid: dep.guid.clone(),
                     name: dep.name.clone(),
@@ -558,4 +565,374 @@ pub fn get_mod_files_list(
     mod_id: String,
 ) -> AppResult<Vec<crate::models::ModFileRecord>> {
     state.db.get_mod_files(&mod_id)
+}
+
+#[tauri::command]
+pub async fn relink_local_mod(
+    state: State<'_, AppState>,
+    mod_id: String,
+) -> AppResult<RelinkModResult> {
+    let root = require_spt_root(&state.db)?;
+    let existing = state
+        .db
+        .get_mod(&mod_id)?
+        .ok_or_else(|| AppError::coded("NOT_FOUND", "Mod is not installed."))?;
+    let files = state.db.get_mod_files(&mod_id)?;
+    let rel_paths: Vec<String> = files.into_iter().map(|f| f.rel_path).collect();
+    let spt_version = resolve_effective_spt_version(&state.db, Some(&root));
+    let synthetic_name = format!("{}-{}.zip", existing.name, existing.version);
+
+    let (matched_mod, matched_version, confidence) = state
+        .forge
+        .match_local_archive(&state.db, &synthetic_name, &rel_paths, spt_version.as_deref())
+        .await?;
+
+    let (Some(m), Some(v)) = (matched_mod, matched_version) else {
+        return Ok(RelinkModResult {
+            matched: false,
+            mod_record: None,
+            confidence: "none".to_string(),
+            missing_dependencies: Vec::new(),
+        });
+    };
+
+    // Prevent colliding with an already-linked copy of the same Forge mod.
+    if let Some(other_id) = state.db.find_item_by_forge_id("mod", m.id)? {
+        if other_id != mod_id {
+            return Err(AppError::coded(
+                "CONFLICT",
+                "Another installed mod is already linked to this Forge entry.",
+            ));
+        }
+    }
+
+    let raw_deps = match spt_version.as_deref() {
+        Some(sv) => state
+            .forge
+            .resolve_dependencies(&state.db, &m.id.to_string(), &v.version, sv)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let dep_records: Vec<ModDependencyRecord> = raw_deps
+        .iter()
+        .map(|d| ModDependencyRecord {
+            forge_id: Some(d.id),
+            guid: d.guid.clone(),
+            name: d.name.clone(),
+        })
+        .collect();
+    let missing_dependencies: Vec<ForgeDependencyItem> = raw_deps
+        .into_iter()
+        .filter(|d| !d.already_installed && !d.conflict)
+        .collect();
+
+    state.db.relink_mod_metadata(
+        &mod_id,
+        m.id,
+        m.guid.as_deref(),
+        &m.name,
+        &m.slug,
+        &m.owner_name,
+        &v.version,
+        v.id,
+        m.teaser.as_deref(),
+        m.thumbnail.as_deref(),
+        m.detail_url.as_deref(),
+        v.spt_version_constraint.as_deref(),
+        v.fika_compatibility.as_deref(),
+        &dep_records,
+    )?;
+
+    Ok(RelinkModResult {
+        matched: true,
+        mod_record: state.db.get_mod(&mod_id)?,
+        confidence,
+        missing_dependencies,
+    })
+}
+
+#[tauri::command]
+pub fn list_profiles(state: State<'_, AppState>) -> AppResult<Vec<ModProfile>> {
+    state.db.list_profiles()
+}
+
+#[tauri::command]
+pub fn save_profile(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+) -> AppResult<ModProfile> {
+    let enabled_ids: Vec<String> = state
+        .db
+        .list_mods()?
+        .into_iter()
+        .filter(|m| m.enabled)
+        .map(|m| m.id)
+        .collect();
+    state
+        .db
+        .save_profile(&name, description.as_deref(), &enabled_ids)
+}
+
+#[tauri::command]
+pub fn delete_profile(state: State<'_, AppState>, profile_id: i64) -> AppResult<()> {
+    state.db.delete_profile(profile_id)
+}
+
+#[tauri::command]
+pub fn apply_profile(
+    state: State<'_, AppState>,
+    profile_id: i64,
+) -> AppResult<ProfileSwitchResult> {
+    let root = require_spt_root(&state.db)?;
+    crate::spt::ensure_not_running()?;
+
+    let profile = state
+        .db
+        .list_profiles()?
+        .into_iter()
+        .find(|p| p.id == profile_id)
+        .ok_or_else(|| AppError::coded("NOT_FOUND", "Profile not found."))?;
+    let target: HashSet<String> = profile.enabled_mod_ids.into_iter().collect();
+    let mods = state.db.list_mods()?;
+
+    let mut disabled_count = 0usize;
+    let mut enabled_count = 0usize;
+    let mut errors = Vec::new();
+
+    // Disable first so files vacate paths before enabling mods in the target profile.
+    for m in &mods {
+        if m.enabled && !target.contains(&m.id) {
+            match toggle_mod(&state.db, &root, &m.id, false) {
+                Ok(_) => disabled_count += 1,
+                Err(e) => errors.push(format!("{}: {e}", m.name)),
+            }
+        }
+    }
+    for m in &mods {
+        if !m.enabled && target.contains(&m.id) {
+            match toggle_mod(&state.db, &root, &m.id, true) {
+                Ok(_) => enabled_count += 1,
+                Err(e) => errors.push(format!("{}: {e}", m.name)),
+            }
+        }
+    }
+
+    Ok(ProfileSwitchResult {
+        profile_name: profile.name,
+        enabled_count,
+        disabled_count,
+        errors,
+    })
+}
+
+#[tauri::command]
+pub fn export_modlist(state: State<'_, AppState>, dest_path: String) -> AppResult<usize> {
+    let spt_root = state.db.load_settings()?.spt_root;
+    let spt_version = spt_root
+        .as_deref()
+        .and_then(|r| resolve_effective_spt_version(&state.db, Some(Path::new(r))));
+    let mods = state.db.list_mods()?;
+    let entries: Vec<ExportedModEntry> = mods
+        .into_iter()
+        .map(|m| ExportedModEntry {
+            item_kind: m.item_kind,
+            forge_id: m.forge_id,
+            guid: m.guid,
+            name: m.name,
+            version: m.version,
+            version_id: m.version_id,
+            enabled: m.enabled,
+            source: m.source,
+        })
+        .collect();
+    let count = entries.len();
+    let payload = ModlistExport {
+        schema: "spt-mod-manager/modlist@1".to_string(),
+        exported_at: now_iso_utc(),
+        spt_version,
+        mods: entries,
+    };
+    let json = serde_json::to_string_pretty(&payload)?;
+    std::fs::write(dest_path, json)?;
+    Ok(count)
+}
+
+#[tauri::command]
+pub fn preview_import_modlist(
+    state: State<'_, AppState>,
+    src_path: String,
+) -> AppResult<ImportModlistPlan> {
+    let raw = std::fs::read_to_string(&src_path)?;
+    let parsed: ModlistExport = serde_json::from_str(&raw)?;
+    if parsed.schema != "spt-mod-manager/modlist@1" {
+        return Err(AppError::coded(
+            "INVALID_MODLIST",
+            "Unsupported mod list schema.",
+        ));
+    }
+    let installed = state.db.list_mods()?;
+    let items: Vec<ImportModlistItem> = parsed
+        .mods
+        .into_iter()
+        .map(|entry| {
+            let match_installed = installed.iter().find(|m| {
+                m.item_kind == entry.item_kind
+                    && entry.forge_id.is_some()
+                    && m.forge_id == entry.forge_id
+            });
+            let (status, installed_mod_id) = if let Some(m) = match_installed {
+                ("installed".to_string(), Some(m.id.clone()))
+            } else if entry.forge_id.is_some() {
+                ("available".to_string(), None)
+            } else {
+                ("local".to_string(), None)
+            };
+            ImportModlistItem {
+                entry,
+                status,
+                installed_mod_id,
+            }
+        })
+        .collect();
+
+    Ok(ImportModlistPlan {
+        spt_version: parsed.spt_version,
+        items,
+        running: check_running_processes(),
+    })
+}
+
+#[tauri::command]
+pub async fn search_forge_addons(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    mod_id: Option<i64>,
+    sort: Option<String>,
+    page: Option<u32>,
+    per_page: Option<u32>,
+) -> AppResult<ForgeAddonSearchResponse> {
+    state
+        .forge
+        .search_addons(
+            &state.db,
+            query.as_deref(),
+            mod_id,
+            sort.as_deref(),
+            page.unwrap_or(1),
+            per_page.unwrap_or(24),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn get_forge_addon_detail(
+    state: State<'_, AppState>,
+    addon_id: i64,
+    force_refresh: Option<bool>,
+) -> AppResult<ForgeAddonDetail> {
+    state
+        .forge
+        .get_addon_detail(&state.db, addon_id, force_refresh.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn install_forge_addon(
+    state: State<'_, AppState>,
+    addon_id: i64,
+    version_id: Option<i64>,
+    overwrite_conflicts: bool,
+) -> AppResult<InstallResult> {
+    let settings = state.db.load_settings()?;
+    let root = require_spt_root(&state.db)?;
+    let detail = state
+        .forge
+        .get_addon_detail(&state.db, addon_id, false)
+        .await?;
+    let version = match version_id {
+        Some(vid) => detail
+            .versions
+            .iter()
+            .find(|v| v.id == vid)
+            .cloned()
+            .or_else(|| detail.versions.first().cloned()),
+        None => detail.versions.first().cloned(),
+    }
+    .ok_or_else(|| AppError::coded("NO_VERSION", "No downloadable version was found for this addon."))?;
+
+    let download_url = version
+        .link
+        .clone()
+        .ok_or_else(|| AppError::coded("NO_DOWNLOAD_URL", "Addon version has no download link."))?;
+
+    let dl_dir = staging_dir(&root, &format!("addon-{}-{}", addon_id, now_unix()));
+    std::fs::create_dir_all(&dl_dir)?;
+    let zip_path = dl_dir.join(format!("addon-{addon_id}-{}.zip", version.id));
+
+    let res = async {
+        state.forge.download_archive(&download_url, &zip_path).await?;
+        let meta = InstallMetaInput {
+            item_kind: "addon".to_string(),
+            forge_id: Some(detail.summary.id),
+            guid: None,
+            name: detail.summary.name.clone(),
+            slug: Some(detail.summary.slug.clone()),
+            author: Some(detail.summary.owner_name.clone()),
+            version: version.version.clone(),
+            version_id: Some(version.id),
+            summary: detail.summary.teaser.clone(),
+            thumbnail_url: detail.summary.thumbnail.clone(),
+            detail_url: detail.summary.detail_url.clone(),
+            spt_constraint: version.mod_version_constraint.clone(),
+            fika_compat: None,
+            source: "forge".to_string(),
+            dependencies: detail
+                .summary
+                .mod_id
+                .map(|mid| {
+                    vec![ModDependencyRecord {
+                        forge_id: Some(mid),
+                        guid: None,
+                        name: detail
+                            .summary
+                            .parent_mod_name
+                            .clone()
+                            .unwrap_or_else(|| format!("Mod #{mid}")),
+                    }]
+                })
+                .unwrap_or_default(),
+        };
+        let existing = state.db.find_item_by_forge_id("addon", addon_id)?;
+        install_from_zip(
+            &state.db,
+            &root,
+            &zip_path,
+            &meta,
+            overwrite_conflicts,
+            settings.keep_archive_backups,
+            existing.as_deref(),
+        )
+    }
+    .await;
+
+    let _ = std::fs::remove_dir_all(&dl_dir);
+    res
+}
+
+#[tauri::command]
+pub fn list_log_sources(state: State<'_, AppState>) -> AppResult<Vec<LogSourceInfo>> {
+    let root = require_spt_root(&state.db)?;
+    Ok(scan_log_sources(&root))
+}
+
+#[tauri::command]
+pub fn read_log_source(
+    state: State<'_, AppState>,
+    source_id: String,
+    max_lines: Option<usize>,
+) -> AppResult<LogContentResponse> {
+    let root = require_spt_root(&state.db)?;
+    read_log_tail(&root, &source_id, max_lines.unwrap_or(600))
 }

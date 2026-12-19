@@ -91,6 +91,8 @@ pub struct ModFileRecord {
 #[serde(rename_all = "camelCase")]
 pub struct InstalledMod {
     pub id: String,
+    #[serde(default = "default_item_kind")]
+    pub item_kind: String,
     pub forge_id: Option<i64>,
     pub guid: Option<String>,
     pub name: String,
@@ -111,6 +113,10 @@ pub struct InstalledMod {
     pub updated_at: String,
     pub dependencies: Vec<ModDependencyRecord>,
     pub conflicts: Vec<String>,
+}
+
+fn default_item_kind() -> String {
+    "mod".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -368,6 +374,8 @@ pub struct UpdatesResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallMetaInput {
+    #[serde(default = "default_item_kind")]
+    pub item_kind: String,
     pub forge_id: Option<i64>,
     pub guid: Option<String>,
     pub name: String,
@@ -402,4 +410,145 @@ pub struct CacheStats {
     pub api_entries: usize,
     pub backups_bytes: u64,
     pub db_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModProfile {
+    pub id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub enabled_mod_ids: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileSwitchResult {
+    pub profile_name: String,
+    pub enabled_count: usize,
+    pub disabled_count: usize,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedModEntry {
+    pub item_kind: String,
+    pub forge_id: Option<i64>,
+    pub guid: Option<String>,
+    pub name: String,
+    pub version: String,
+    pub version_id: Option<i64>,
+    pub enabled: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModlistExport {
+    pub schema: String,
+    pub exported_at: String,
+    pub spt_version: Option<String>,
+    pub mods: Vec<ExportedModEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportModlistItem {
+    pub entry: ExportedModEntry,
+    pub status: String,
+    pub installed_mod_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportModlistPlan {
+    pub spt_version: Option<String>,
+    pub items: Vec<ImportModlistItem>,
+    pub running: RunningProcesses,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeAddonSummary {
+    pub id: i64,
+    pub name: String,
+    pub slug: String,
+    pub teaser: Option<String>,
+    pub thumbnail: Option<String>,
+    pub downloads: i64,
+    pub detail_url: Option<String>,
+    pub mod_id: Option<i64>,
+    pub parent_mod_name: Option<String>,
+    pub owner_name: String,
+    pub is_detached: bool,
+    pub latest_version: Option<ForgeAddonVersion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeAddonVersion {
+    pub id: i64,
+    pub version: String,
+    pub description: Option<String>,
+    pub link: Option<String>,
+    pub content_length: Option<u64>,
+    pub mod_version_constraint: Option<String>,
+    pub downloads: i64,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeAddonDetail {
+    pub summary: ForgeAddonSummary,
+    pub description_html: String,
+    pub image_urls: Vec<String>,
+    pub license: Option<ForgeLicense>,
+    pub source_code_links: Vec<ForgeSourceLink>,
+    pub versions: Vec<ForgeAddonVersion>,
+    pub from_cache: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeAddonSearchResponse {
+    pub items: Vec<ForgeAddonSummary>,
+    pub current_page: u32,
+    pub last_page: u32,
+    pub total: u64,
+    pub per_page: u32,
+    pub from_cache: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogSourceInfo {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub size: u64,
+    pub modified_at: u64,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogContentResponse {
+    pub source: LogSourceInfo,
+    pub lines: Vec<String>,
+    pub truncated: bool,
+    pub error_count: usize,
+    pub warn_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelinkModResult {
+    pub matched: bool,
+    pub mod_record: Option<InstalledMod>,
+    pub confidence: String,
+    pub missing_dependencies: Vec<ForgeDependencyItem>,
 }

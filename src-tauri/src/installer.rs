@@ -67,8 +67,13 @@ pub fn detect_conflicts(
 }
 
 pub fn make_mod_id(meta: &InstallMetaInput) -> String {
+    let prefix = if meta.item_kind == "addon" {
+        "addon"
+    } else {
+        "forge"
+    };
     if let Some(fid) = meta.forge_id {
-        return format!("forge-{fid}");
+        return format!("{prefix}-{fid}");
     }
     if let Some(guid) = meta.guid.as_deref().filter(|g| !g.trim().is_empty()) {
         return format!("guid-{}", sanitize_slug(guid));
@@ -131,7 +136,7 @@ fn install_from_zip_inner(
         Some(id) => id.to_string(),
         None => {
             if let Some(fid) = meta.forge_id {
-                db.find_mod_by_forge_id(fid)?
+                db.find_item_by_forge_id(&meta.item_kind, fid)?
                     .unwrap_or_else(|| make_mod_id(meta))
             } else if let Some(guid) = meta.guid.as_deref() {
                 db.find_mod_by_guid(guid)?
@@ -275,6 +280,7 @@ fn install_from_zip_inner(
 
         let record = InstalledMod {
             id: mod_id.clone(),
+            item_kind: meta.item_kind.clone(),
             forge_id: meta.forge_id,
             guid: meta.guid.clone(),
             name: meta.name.clone(),
@@ -586,6 +592,7 @@ mod tests {
 
     fn meta(forge_id: i64, name: &str, version: &str) -> InstallMetaInput {
         InstallMetaInput {
+            item_kind: "mod".to_string(),
             forge_id: Some(forge_id),
             guid: Some(format!("com.test.{forge_id}")),
             name: name.to_string(),

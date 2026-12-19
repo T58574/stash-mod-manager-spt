@@ -3,6 +3,7 @@
     Layers,
     Compass,
     ArrowUpCircle,
+    ScrollText,
     Settings,
     Server,
     Play,
@@ -10,7 +11,7 @@
   import type { Dict } from "../i18n/en";
   import type { RunningProcesses } from "../api/backend";
 
-  export type PageId = "installed" | "discover" | "updates" | "settings";
+  export type PageId = "installed" | "discover" | "updates" | "logs" | "settings";
 
   let {
     dict,
@@ -105,6 +106,15 @@
 
     <button
       class="nav-item"
+      class:active={activePage === "logs"}
+      onclick={() => onNavigate("logs")}
+    >
+      <ScrollText size={17} />
+      <span class="nav-label">{dict.nav.logs}</span>
+    </button>
+
+    <button
+      class="nav-item"
       class:active={activePage === "settings"}
       onclick={() => onNavigate("settings")}
     >
@@ -158,7 +168,7 @@
           RU
         </button>
       </div>
-      <span class="ver tabular">v0.1.0</span>
+      <span class="ver tabular">v0.2.0</span>
     </div>
   </div>
 </aside>

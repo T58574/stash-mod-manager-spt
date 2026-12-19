@@ -10,8 +10,8 @@ use crate::error::{AppError, AppResult};
 use crate::models::{ArchiveFileEntry, ArchiveInspection};
 
 const MAX_ENTRIES: usize = 50_000;
-const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-const MAX_SINGLE_FILE: u64 = 1024 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+const MAX_SINGLE_FILE: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct StagedFile {
