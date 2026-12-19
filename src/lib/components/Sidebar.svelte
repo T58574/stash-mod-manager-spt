@@ -168,7 +168,7 @@
           RU
         </button>
       </div>
-      <span class="ver tabular">v0.2.1</span>
+      <span class="ver tabular">v0.2.2</span>
     </div>
   </div>
 </aside>

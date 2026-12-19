@@ -3,6 +3,12 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-19
+
+### Fixed
+- **SQLite WAL migration after rebrand**: copy `-wal` and `-shm` sidecar files alongside `spt-mod-manager.sqlite` when migrating from `com.t58574.spt-mod-manager`, preventing settings and installed mod manifests stored in the WAL from being lost.
+- **Database checkpointing**: run a passive WAL checkpoint on startup so database state flushes promptly to the main `.sqlite` file.
+
 ## [0.2.1] - 2026-12-19
 
 ### Changed

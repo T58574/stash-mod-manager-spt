@@ -27,6 +27,10 @@ impl Database {
             path: path.to_path_buf(),
         };
         db.init_schema()?;
+        {
+            let conn = db.conn.lock().expect("db mutex poisoned");
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
         Ok(db)
     }
 

@@ -81,15 +81,21 @@ pub fn run() {
                 .app_data_dir()
                 .expect("failed to resolve app data directory");
             let db_path = data_dir.join("stash-mod-manager.sqlite");
-            // Preserve existing v0.1/v0.2.0 local database after rebrand.
+            // Preserve existing v0.1/v0.2.0 local database (including SQLite WAL sidecars) after rebrand.
             if !db_path.exists() {
                 if let Some(parent) = data_dir.parent() {
-                    let legacy_db = parent
-                        .join("com.t58574.spt-mod-manager")
-                        .join("spt-mod-manager.sqlite");
+                    let legacy_dir = parent.join("com.t58574.spt-mod-manager");
+                    let legacy_db = legacy_dir.join("spt-mod-manager.sqlite");
                     if legacy_db.is_file() {
                         let _ = std::fs::create_dir_all(&data_dir);
                         let _ = std::fs::copy(&legacy_db, &db_path);
+                        for suffix in ["-wal", "-shm"] {
+                            let src = legacy_dir.join(format!("spt-mod-manager.sqlite{suffix}"));
+                            if src.is_file() {
+                                let dst = data_dir.join(format!("stash-mod-manager.sqlite{suffix}"));
+                                let _ = std::fs::copy(&src, &dst);
+                            }
+                        }
                     }
                 }
             }
