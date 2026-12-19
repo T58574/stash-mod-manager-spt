@@ -138,6 +138,7 @@ pub fn run() {
             commands::get_cache_stats,
             commands::clear_cache,
             commands::get_app_paths,
+            commands::open_folder,
             commands::relink_local_mod,
             commands::list_profiles,
             commands::save_profile,

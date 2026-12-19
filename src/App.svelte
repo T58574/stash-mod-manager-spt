@@ -696,7 +696,6 @@
         <LogsView
           {dict}
           {lang}
-          sptRoot={settings.sptRoot}
           onNotify={notify}
         />
       {:else}

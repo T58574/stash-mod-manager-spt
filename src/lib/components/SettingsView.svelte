@@ -1,10 +1,9 @@
 <script lang="ts">
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
-  import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import { FolderOpen, RefreshCw, Trash2, ExternalLink, Download } from "@lucide/svelte";
   import {
     api,
-    type AppPaths,
     type AppSettings,
     type AppUpdateInfo,
     type CacheStats,
@@ -37,7 +36,6 @@
 
   let versionOverride = $state("");
   let cacheStats = $state<CacheStats | null>(null);
-  let appPaths = $state<AppPaths | null>(null);
   let checkingApp = $state(false);
   let installingApp = $state(false);
   let loaded = $state(false);
@@ -51,12 +49,7 @@
   });
 
   async function refreshStats() {
-    const [stats, paths] = await Promise.all([
-      api.getCacheStats().catch(() => null),
-      api.getAppPaths().catch(() => null),
-    ]);
-    cacheStats = stats;
-    appPaths = paths;
+    cacheStats = await api.getCacheStats().catch(() => null);
   }
 
   async function pickFolder() {
@@ -124,15 +117,12 @@
     }
   }
 
-  async function openFolder(path: string | null | undefined) {
-    if (!path) return;
-    await openPath(path).catch((e) => onNotify("error", String(e)));
+  async function openFolder(target: "spt_root" | "plugins" | "server_mods" | "app_data") {
+    await api.openFolder(target).catch((e) => onNotify("error", translateError(lang, e)));
   }
 
-  function joinSub(base: string | null | undefined, sub: string): string | null {
-    if (!base) return null;
-    const sep = base.includes("\\") ? "\\" : "/";
-    return `${base.replace(/[\\/]+$/, "")}${sep}${sub.replace(/\//g, sep)}`;
+  async function openExternal(url: string) {
+    await openUrl(url).catch((e) => onNotify("error", String(e)));
   }
 </script>
 
@@ -269,25 +259,19 @@
     <section class="panel">
       <h2>{dict.settings.foldersSection}</h2>
       <div class="btn-row wrap">
-        <button class="btn btn-secondary btn-sm" onclick={() => openFolder(settings.sptRoot)}>
+        <button class="btn btn-secondary btn-sm" onclick={() => openFolder("spt_root")}>
           <FolderOpen size={14} />
           <span>{dict.settings.openSpt}</span>
         </button>
-        <button
-          class="btn btn-secondary btn-sm"
-          onclick={() => openFolder(joinSub(settings.sptRoot, "BepInEx/plugins"))}
-        >
+        <button class="btn btn-secondary btn-sm" onclick={() => openFolder("plugins")}>
           <FolderOpen size={14} />
           <span>{dict.settings.openPlugins}</span>
         </button>
-        <button
-          class="btn btn-secondary btn-sm"
-          onclick={() => openFolder(joinSub(settings.sptRoot, "SPT_Runtime/user/mods"))}
-        >
+        <button class="btn btn-secondary btn-sm" onclick={() => openFolder("server_mods")}>
           <FolderOpen size={14} />
           <span>{dict.settings.openServerMods}</span>
         </button>
-        <button class="btn btn-secondary btn-sm" onclick={() => openFolder(appPaths?.appDataDir)}>
+        <button class="btn btn-secondary btn-sm" onclick={() => openFolder("app_data")}>
           <FolderOpen size={14} />
           <span>{dict.settings.openData}</span>
         </button>
@@ -320,7 +304,7 @@
             {/if}
             <button
               class="btn btn-secondary btn-sm"
-              onclick={() => openUrl(appUpdate!.releaseUrl).catch(() => {})}
+              onclick={() => openExternal(appUpdate!.releaseUrl)}
             >
               <ExternalLink size={14} />
               <span>{dict.settings.appUpdateOpenRelease}</span>
@@ -345,14 +329,14 @@
       <div class="btn-row">
         <button
           class="btn btn-ghost btn-sm"
-          onclick={() => openUrl("https://github.com/T58574/stash-mod-manager-spt").catch(() => {})}
+          onclick={() => openExternal("https://github.com/T58574/stash-mod-manager-spt")}
         >
           <ExternalLink size={14} />
           <span>{dict.settings.repoLink}</span>
         </button>
         <button
           class="btn btn-ghost btn-sm"
-          onclick={() => openUrl("https://sp-mod.com/developers").catch(() => {})}
+          onclick={() => openExternal("https://sp-mod.com/developers")}
         >
           <ExternalLink size={14} />
           <span>{dict.settings.forgeLink}</span>

@@ -1,6 +1,5 @@
 <script lang="ts">
   import { RefreshCw, FolderOpen, Copy, AlertTriangle } from "@lucide/svelte";
-  import { openPath } from "@tauri-apps/plugin-opener";
   import {
     api,
     type LogContentResponse,
@@ -13,12 +12,10 @@
   let {
     dict,
     lang,
-    sptRoot,
     onNotify,
   }: {
     dict: Dict;
     lang: string;
-    sptRoot: string | null;
     onNotify: (kind: "success" | "error" | "info", text: string) => void;
   } = $props();
 
@@ -110,8 +107,9 @@
   }
 
   function openLogsFolder() {
-    const dir = content?.source.path.replace(/[\\/][^\\/]+$/, "") ?? sptRoot;
-    if (dir) openPath(dir).catch(() => {});
+    api
+      .openFolder("logs", selectedId || undefined)
+      .catch((e) => onNotify("error", translateError(lang, e)));
   }
 </script>
 

@@ -504,6 +504,10 @@ export const api = {
   getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
   clearCache: (clearBackups: boolean) => invoke<CacheStats>("clear_cache", { clearBackups }),
   getAppPaths: () => invoke<AppPaths>("get_app_paths"),
+  openFolder: (
+    target: "spt_root" | "plugins" | "server_mods" | "app_data" | "logs",
+    sourceId?: string
+  ) => invoke<void>("open_folder", { target, sourceId }),
   relinkLocalMod: (modId: string) => invoke<RelinkModResult>("relink_local_mod", { modId }),
   listProfiles: () => invoke<ModProfile[]>("list_profiles"),
   saveProfile: (name: string, description?: string) =>

@@ -584,6 +584,50 @@ pub fn clear_cache(state: State<'_, AppState>, clear_backups: bool) -> AppResult
 }
 
 #[tauri::command]
+pub fn open_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target: String,
+    source_id: Option<String>,
+) -> AppResult<()> {
+    let path = match target.as_str() {
+        "spt_root" => require_spt_root(&state.db)?,
+        "plugins" => require_spt_root(&state.db)?.join("BepInEx").join("plugins"),
+        "server_mods" => require_spt_root(&state.db)?
+            .join("SPT_Runtime")
+            .join("user")
+            .join("mods"),
+        "app_data" => app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::coded("PATH_ERROR", e.to_string()))?,
+        "logs" => {
+            let root = require_spt_root(&state.db)?;
+            let from_source = source_id.as_deref().and_then(|sid| {
+                scan_log_sources(&root)
+                    .into_iter()
+                    .find(|s| s.id == sid)
+                    .and_then(|s| Path::new(&s.path).parent().map(Path::to_path_buf))
+            });
+            from_source.unwrap_or(root)
+        }
+        _ => {
+            return Err(AppError::coded("INVALID_TARGET", "Unknown folder target."));
+        }
+    };
+
+    if !path.is_dir() {
+        return Err(AppError::coded(
+            "NOT_FOUND",
+            format!("Folder does not exist: {}", path.display()),
+        ));
+    }
+
+    tauri_plugin_opener::open_path(path, None::<&str>)
+        .map_err(|e| AppError::coded("OPEN_ERROR", e.to_string()))
+}
+
+#[tauri::command]
 pub fn get_app_paths(app: AppHandle, state: State<'_, AppState>) -> AppResult<serde_json::Value> {
     let data_dir = app
         .path()
