@@ -57,7 +57,6 @@ struct RawPackEntry {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawPackPayload {
-    schema: String,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
