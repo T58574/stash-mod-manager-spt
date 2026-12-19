@@ -140,7 +140,10 @@
           draggingZip = false;
         } else if (event.payload.type === "drop") {
           draggingZip = false;
-          const zip = event.payload.paths.find((p) => p.toLowerCase().endsWith(".zip"));
+          const zip = event.payload.paths.find((p) => {
+            const lower = p.toLowerCase();
+            return lower.endsWith(".zip") || lower.endsWith(".7z");
+          });
           const json = event.payload.paths.find((p) => p.toLowerCase().endsWith(".json"));
           if (settings?.onboardingDone) {
             if (zip) {
@@ -207,7 +210,7 @@
   async function handlePickZip() {
     const selected = await openDialog({
       multiple: false,
-      filters: [{ name: "ZIP archive", extensions: ["zip"] }],
+      filters: [{ name: "Mod archive", extensions: ["zip", "7z"] }],
     });
     if (typeof selected === "string" && selected) {
       await handleLocalZipPath(selected);
@@ -499,7 +502,7 @@
     const wantedProfileName = importSaveProfile ? importProfileName.trim() : "";
     importBusy = true;
     let okCount = 0;
-    let firstErr: string | null = null;
+    const failures: string[] = [];
     try {
       for (const item of toInstall) {
         try {
@@ -519,21 +522,23 @@
           }
           okCount += 1;
         } catch (e) {
-          if (!firstErr) firstErr = `${item.entry.name}: ${translateError(lang, e)}`;
+          failures.push(`${item.entry.name}: ${translateError(lang, e)}`);
         }
       }
       if (wantedProfileName && okCount > 0) {
         try {
           await api.saveProfile(wantedProfileName);
         } catch (e) {
-          if (!firstErr) firstErr = translateError(lang, e);
+          failures.push(translateError(lang, e));
         }
       }
       importPlan = null;
       await refreshLibrary();
       updatesData = null;
-      if (firstErr) {
-        notify("warn", `${dict.library.importPartialWarn} (${okCount}/${toInstall.length}). ${firstErr}`);
+      if (failures.length > 0) {
+        const summary = failures.slice(0, 3).join("; ");
+        const more = failures.length > 3 ? ` (+${failures.length - 3})` : "";
+        notify("warn", `${dict.library.importPartialWarn} (${okCount}/${toInstall.length}). ${summary}${more}`);
       } else {
         notify("success", `${dict.library.importDone}: ${okCount}`);
       }
