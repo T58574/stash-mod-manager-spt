@@ -17,11 +17,13 @@ Use this copy when submitting **Stash Mod Manager** as a **Mod** on [The Forge](
 ## Description (Markdown / HTML)
 
 ```markdown
-# Stash Mod Manager
+![Stash Mod Manager](https://raw.githubusercontent.com/T58574/stash-mod-manager-spt/main/docs/assets/forge-cover.png)
 
 A fast, clean desktop mod manager for **Single Player Tushonka (SPT 4.x)** built with **Rust, Tauri v2, and Svelte 5**.
 
 Everything is tracked per file with SHA-256 hashes in a local SQLite database so installing, toggling, updating, or removing a mod never damages shared folders like `BepInEx/plugins/Realism/`.
+
+![Discover catalog screenshot](https://raw.githubusercontent.com/T58574/stash-mod-manager-spt/main/docs/assets/discover-catalog.jpg)
 
 ## Features
 - **Forge Catalog Built In**: Search and filter mods and addons by SPT version, category, and Fika compatibility. Infinite scroll (`25` / `50` per batch), uncropped cover framing, full sanitized HTML descriptions with working tabs, image lightbox, Markdown changelogs, dependency trees, and verified archive file previews.
