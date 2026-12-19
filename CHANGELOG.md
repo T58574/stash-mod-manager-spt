@@ -3,6 +3,12 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.2] - 2026-12-19
+
+### Fixed
+- Removed duplicate `sevenz-rust2` dependency line in `src-tauri/Cargo.toml` that broke the `v0.4.1` release build (no `v0.4.1` GitHub Release was published).
+- **Updated User-Agent headers**: bumped Forge API and updater headers to `stash-mod-manager/0.4.2`.
+
 ## [0.4.1] - 2026-12-19
 
 ### Added
