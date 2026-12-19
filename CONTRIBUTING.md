@@ -24,5 +24,5 @@ Every release tag (`vX.Y.Z`) must clearly state what was added, changed, and fix
    ```
 5. Publish a GitHub Release using the exact `CHANGELOG.md` section for `X.Y.Z`:
    ```bash
-   gh release create vX.Y.Z --title "SPT Mod Manager vX.Y.Z" --notes-file <section.md>
+   gh release create vX.Y.Z --title "Stash Mod Manager vX.Y.Z" --notes-file <section.md>
    ```

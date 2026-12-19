@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SPT Mod Manager",
-  "version": "0.2.0",
-  "identifier": "com.t58574.spt-mod-manager",
+  "productName": "Stash Mod Manager",
+  "version": "0.2.1",
+  "identifier": "com.t58574.stash-mod-manager",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "withGlobalTauri": false,
     "windows": [
       {
-        "title": "SPT Mod Manager",
+        "title": "Stash Mod Manager",
         "width": 1240,
         "height": 800,
         "minWidth": 960,

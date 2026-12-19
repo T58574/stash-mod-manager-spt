@@ -1,7 +1,14 @@
 # Changelog
 
-All notable changes to SPT Mod Manager are documented in this file.
+All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [0.2.1] - 2026-12-19
+
+### Changed
+- **Rebrand to Stash Mod Manager**: renamed app title, package/crate names, Tauri identifier (`com.t58574.stash-mod-manager`), `User-Agent`, documentation, and repository link (`T58574/stash-mod-manager-spt`) to avoid colliding with the existing `SPT Mod Manager` on Forge.
+- **Mod list schema**: exports `stash-mod-manager/modlist@1` while remaining backwards-compatible with `spt-mod-manager/modlist@1` on import.
+- **Seamless local DB migration**: automatically copies an existing `com.t58574.spt-mod-manager/spt-mod-manager.sqlite` database on first launch so settings and installed mod manifests are preserved.
 
 ## [0.2.0] - 2026-12-19
 

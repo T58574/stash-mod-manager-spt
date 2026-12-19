@@ -1,5 +1,5 @@
 export const en = {
-  appName: "SPT Mod Manager",
+  appName: "Stash Mod Manager",
   nav: {
     installed: "Installed",
     discover: "Discover",
@@ -16,7 +16,7 @@ export const en = {
     noPath: "Set SPT folder",
   },
   welcome: {
-    title: "Welcome to SPT Mod Manager",
+    title: "Welcome to Stash Mod Manager",
     subtitle: "Choose your language and point to your SPT 4.x installation folder.",
     language: "Interface language",
     detected: "Detected installations",

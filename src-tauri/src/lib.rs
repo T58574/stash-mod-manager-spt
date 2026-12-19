@@ -80,7 +80,19 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .expect("failed to resolve app data directory");
-            let db_path = data_dir.join("spt-mod-manager.sqlite");
+            let db_path = data_dir.join("stash-mod-manager.sqlite");
+            // Preserve existing v0.1/v0.2.0 local database after rebrand.
+            if !db_path.exists() {
+                if let Some(parent) = data_dir.parent() {
+                    let legacy_db = parent
+                        .join("com.t58574.spt-mod-manager")
+                        .join("spt-mod-manager.sqlite");
+                    if legacy_db.is_file() {
+                        let _ = std::fs::create_dir_all(&data_dir);
+                        let _ = std::fs::copy(&legacy_db, &db_path);
+                    }
+                }
+            }
             let img_cache_dir = data_dir.join("img_cache");
             let db = Arc::new(Database::open(&db_path).expect("failed to initialize database"));
             let forge = ForgeClient::new().expect("failed to initialize HTTP client");
@@ -134,5 +146,5 @@ pub fn run() {
             commands::read_log_source,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running SPT Mod Manager");
+        .expect("error while running Stash Mod Manager");
 }

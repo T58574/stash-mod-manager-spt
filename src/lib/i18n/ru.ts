@@ -1,7 +1,7 @@
 import type { Dict } from "./en";
 
 export const ru: Dict = {
-  appName: "SPT Mod Manager",
+  appName: "Stash Mod Manager",
   nav: {
     installed: "Моды",
     discover: "Каталог",
@@ -18,7 +18,7 @@ export const ru: Dict = {
     noPath: "Укажи папку SPT",
   },
   welcome: {
-    title: "Добро пожаловать в SPT Mod Manager",
+    title: "Добро пожаловать в Stash Mod Manager",
     subtitle: "Выбери язык и укажи папку с установленным SPT 4.x.",
     language: "Язык интерфейса",
     detected: "Найденные установки",

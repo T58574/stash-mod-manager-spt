@@ -63,7 +63,7 @@
       <circle cx="32" cy="32" r="3.5" fill="#e4e6e0" />
     </svg>
     <div class="brand-text">
-      <span class="brand-name">SPT Mod Manager</span>
+      <span class="brand-name">Stash Mod Manager</span>
       <span class="brand-sub tabular">{sptVersion ? `SPT ${sptVersion}` : "SPT 4.x"}</span>
     </div>
   </div>
@@ -168,7 +168,7 @@
           RU
         </button>
       </div>
-      <span class="ver tabular">v0.2.0</span>
+      <span class="ver tabular">v0.2.1</span>
     </div>
   </div>
 </aside>

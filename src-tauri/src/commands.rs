@@ -790,7 +790,7 @@ pub fn export_modlist(state: State<'_, AppState>, dest_path: String) -> AppResul
         .collect();
     let count = entries.len();
     let payload = ModlistExport {
-        schema: "spt-mod-manager/modlist@1".to_string(),
+        schema: "stash-mod-manager/modlist@1".to_string(),
         exported_at: now_iso_utc(),
         spt_version,
         mods: entries,
@@ -807,7 +807,9 @@ pub fn preview_import_modlist(
 ) -> AppResult<ImportModlistPlan> {
     let raw = std::fs::read_to_string(&src_path)?;
     let parsed: ModlistExport = serde_json::from_str(&raw)?;
-    if parsed.schema != "spt-mod-manager/modlist@1" {
+    if parsed.schema != "stash-mod-manager/modlist@1"
+        && parsed.schema != "spt-mod-manager/modlist@1"
+    {
         return Err(AppError::coded(
             "INVALID_MODLIST",
             "Unsupported mod list schema.",

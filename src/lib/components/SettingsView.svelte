@@ -259,7 +259,7 @@
       <div class="btn-row">
         <button
           class="btn btn-ghost btn-sm"
-          onclick={() => openUrl("https://github.com/T58574/spt-mod-manager").catch(() => {})}
+          onclick={() => openUrl("https://github.com/T58574/stash-mod-manager-spt").catch(() => {})}
         >
           <ExternalLink size={14} />
           <span>{dict.settings.repoLink}</span>
