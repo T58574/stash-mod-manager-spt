@@ -132,14 +132,16 @@ fn format_version(major: u16, minor: u16, patch: u16, build: u16) -> String {
 }
 
 pub fn check_running_processes() -> RunningProcesses {
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-
     let mut running = RunningProcesses {
         server: false,
         launcher: false,
         game: false,
     };
+
+    let Ok(mut sys) = System::new() else {
+        return running;
+    };
+    sys.refresh_processes(ProcessesToUpdate::All, true);
 
     for process in sys.processes().values() {
         let name = process.name().to_string_lossy().to_ascii_lowercase();

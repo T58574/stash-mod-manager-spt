@@ -189,7 +189,7 @@ impl ForgeClient {
             .get_json_cached(db, &cache_key, &url, TTL_LIST_SECS, false)
             .await?;
 
-        let items = json
+        let items: Vec<ForgeModSummary> = json
             .get("data")
             .and_then(|v| v.as_array())
             .map(|arr| arr.iter().filter_map(parse_mod_summary).collect())

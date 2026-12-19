@@ -266,7 +266,8 @@ pub fn inspect_zip(zip_path: &Path) -> AppResult<ArchiveInspection> {
         if entry.is_dir() {
             continue;
         }
-        let Some(clean) = sanitize_entry_path(entry.name())? else {
+        let name = entry.name()?.into_owned();
+        let Some(clean) = sanitize_entry_path(&name)? else {
             continue;
         };
         if entry.size() > MAX_SINGLE_FILE {
@@ -320,7 +321,8 @@ pub fn extract_to_staging(zip_path: &Path, staging_dir: &Path) -> AppResult<(Arc
         if entry.is_dir() {
             continue;
         }
-        let Some(clean) = sanitize_entry_path(entry.name())? else {
+        let name = entry.name()?.into_owned();
+        let Some(clean) = sanitize_entry_path(&name)? else {
             continue;
         };
         let Some(meta) = wanted.get(&clean) else {
