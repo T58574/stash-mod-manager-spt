@@ -11,6 +11,7 @@
     Download,
     Upload,
     Bookmark,
+    Pencil,
     X,
   } from "@lucide/svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
@@ -43,6 +44,7 @@
     onLoadFiles,
     onRemoveMod,
     onRelinkMod,
+    onSetVersion,
     onSaveProfile,
     onApplyProfile,
     onDeleteProfile,
@@ -65,6 +67,7 @@
     onLoadFiles: (modId: string) => Promise<ModFileRecord[]>;
     onRemoveMod: (modId: string, removeConfigs: boolean) => void;
     onRelinkMod: (modId: string) => void;
+    onSetVersion: (modId: string, version: string) => Promise<void>;
     onSaveProfile: (name: string) => Promise<void>;
     onApplyProfile: (profileId: number) => Promise<void>;
     onDeleteProfile: (profileId: number) => Promise<void>;
@@ -82,8 +85,15 @@
   let removePrompt = $state<InstalledMod | null>(null);
   let removeConfigs = $state(false);
   let filesModal = $state<{ mod: InstalledMod; files: ModFileRecord[] } | null>(null);
+  let versionPrompt = $state<InstalledMod | null>(null);
+  let versionDraft = $state("");
 
   const activeConflicts = $derived(conflicts.filter((c) => c.active));
+  const incompatServerMods = $derived(
+    mods.filter(
+      (m) => m.enabled && m.layers.includes("server") && m.sptCompat === "incompatible"
+    )
+  );
   const anyRunning = $derived(running.server || running.launcher || running.game);
 
   const filteredMods = $derived.by(() => {
@@ -218,6 +228,16 @@
     </div>
   {/if}
 
+  {#if incompatServerMods.length > 0}
+    <div class="banner banner-fault">
+      <AlertTriangle size={15} />
+      <span>
+        <strong class="tabular">{incompatServerMods.length}</strong>
+        {dict.library.incompatServerBanner}
+      </span>
+    </div>
+  {/if}
+
   {#if activeConflicts.length > 0}
     <div class="banner banner-warn">
       <AlertTriangle size={15} />
@@ -255,7 +275,17 @@
           {dict.library.filterDisabled}
           <span class="tabular count">{mods.filter((m) => !m.enabled).length}</span>
         </button>
-        {#if activeConflicts.length > 0}
+        {#if incompatServerMods.length > 0}
+    <div class="banner banner-fault">
+      <AlertTriangle size={15} />
+      <span>
+        <strong class="tabular">{incompatServerMods.length}</strong>
+        {dict.library.incompatServerBanner}
+      </span>
+    </div>
+  {/if}
+
+  {#if activeConflicts.length > 0}
           <button
             class="f-tab warn"
             class:active={filter === "conflicts"}
@@ -314,6 +344,12 @@
                   <span class="mod-title">{mod.name}</span>
                 {/if}
                 <span class="version-label tabular">v{mod.version}</span>
+                {#if mod.sptCompat === "incompatible" && mod.enabled}
+                  <span class="tag tag-fault" title={mod.sptConstraint ?? ""}>
+                    <AlertTriangle size={11} />
+                    {dict.library.incompatBadge}
+                  </span>
+                {/if}
                 {#if mod.conflicts.length > 0 && mod.enabled}
                   <span class="tag tag-warn">
                     <AlertTriangle size={11} />
@@ -350,6 +386,16 @@
                   <span>{dict.library.relinkBtn}</span>
                 </button>
               {/if}
+              <button
+                class="btn btn-ghost btn-icon"
+                title={dict.library.setVersion}
+                onclick={() => {
+                  versionDraft = mod.version;
+                  versionPrompt = mod;
+                }}
+              >
+                <Pencil size={14} />
+              </button>
               <button
                 class="btn btn-ghost btn-icon"
                 title={dict.library.filesTitle}
@@ -469,6 +515,43 @@
   </div>
 {/if}
 
+{#if versionPrompt}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={() => (versionPrompt = null)}>
+    <div class="modal-panel small-modal" onclick={(e) => e.stopPropagation()}>
+      <div class="m-head">
+        <h3>{dict.library.setVersionTitle}</h3>
+        <button class="btn btn-ghost btn-icon" onclick={() => (versionPrompt = null)}>
+          <X size={16} />
+        </button>
+      </div>
+      <form
+        onsubmit={async (e) => {
+          e.preventDefault();
+          if (!versionDraft.trim()) return;
+          const target = versionPrompt!;
+          versionPrompt = null;
+          await onSetVersion(target.id, versionDraft.trim());
+        }}
+      >
+        <div class="m-body">
+          <p><strong>{versionPrompt.name}</strong></p>
+          <input class="field tabular" style="width: 100%" bind:value={versionDraft} placeholder="1.0.0" />
+        </div>
+        <div class="m-foot">
+          <button type="button" class="btn btn-secondary" onclick={() => (versionPrompt = null)}>
+            {dict.library.cancel}
+          </button>
+          <button type="submit" class="btn btn-primary" disabled={!versionDraft.trim()}>
+            {dict.library.setVersionSave}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
 {#if filesModal}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -577,6 +660,12 @@
     background: var(--status-warn-soft);
     border: 1px solid rgba(216, 155, 66, 0.32);
     color: #f0cb8b;
+  }
+
+  .banner-fault {
+    background: var(--status-fault-soft);
+    border: 1px solid rgba(209, 100, 92, 0.38);
+    color: #f2a19b;
   }
 
   .link-btn {
@@ -700,10 +789,10 @@
   .row-thumb {
     width: 68px;
     height: 42px;
-    object-fit: cover;
+    object-fit: contain;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
-    background: var(--surface-chassis);
+    background: #121513;
     flex-shrink: 0;
   }
 

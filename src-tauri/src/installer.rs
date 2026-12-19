@@ -163,6 +163,17 @@ fn install_from_zip_inner(
     let rollback_dir = stage.join("__rollback__");
     let (_, staged_files) = extract_to_staging(zip_path, &stage)?;
 
+    if let Some(core_hit) = staged_files
+        .iter()
+        .find(|f| crate::archive::is_protected_spt_core_file(&f.rel_path))
+    {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(AppError::coded(
+            "PROTECTED_CORE_FILE",
+            format!("Refusing to overwrite protected SPT core file: {}", core_hit.rel_path),
+        ));
+    }
+
     let rel_paths: Vec<String> = staged_files.iter().map(|f| f.rel_path.clone()).collect();
     let conflicts = detect_conflicts(db, spt_root, &rel_paths, Some(&mod_id))?;
     if !overwrite_conflicts && !conflicts.is_empty() {
@@ -301,6 +312,7 @@ fn install_from_zip_inner(
             updated_at: now,
             dependencies: meta.dependencies.clone(),
             conflicts: Vec::new(),
+            spt_compat: "unknown".to_string(),
         };
 
         install_res = db.upsert_mod_with_files(&record, &final_records, &meta.dependencies);

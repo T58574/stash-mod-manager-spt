@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { ArrowLeft, Download, ExternalLink, RefreshCw, Code2, Package } from "@lucide/svelte";
+  import { ArrowLeft, Download, ExternalLink, RefreshCw, Code2, Package, FileText } from "@lucide/svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { api, type ForgeAddonDetail, type InstalledMod } from "../api/backend";
+  import { api, type ForgeAddonDetail, type ForgeFileTree, type InstalledMod } from "../api/backend";
   import type { Dict } from "../i18n/en";
   import { translateError } from "../i18n";
   import { formatBytes, formatDate, formatNumber, isSafeHttpUrl, proxyForgeImg } from "../utils/format";
@@ -34,7 +34,9 @@
   let loading = $state(true);
   let errorMsg = $state<string | null>(null);
   let selectedVersionId = $state(0);
-  let activeTab = $state<"overview" | "changelog">("overview");
+  let activeTab = $state<"overview" | "changelog" | "files">("overview");
+  let fileTree = $state<ForgeFileTree | null>(null);
+  let loadingFiles = $state(false);
   let loadedId = $state(-1);
 
   const selectedVersion = $derived(
@@ -60,6 +62,7 @@
       const res = await api.getForgeAddonDetail(addonId, force);
       detail = res;
       selectedVersionId = res.versions[0]?.id ?? 0;
+      fileTree = null;
     } catch (e) {
       errorMsg = translateError(lang, e);
     } finally {
@@ -72,6 +75,17 @@
       loadedId = addonId;
       activeTab = "overview";
       loadDetail(false);
+    }
+  });
+
+  $effect(() => {
+    if (activeTab === "files" && detail && selectedVersion && fileTree === null && !loadingFiles) {
+      loadingFiles = true;
+      api
+        .getForgeAddonFileTree(detail.summary.id, selectedVersion.id)
+        .then((ft) => (fileTree = ft))
+        .catch(() => (fileTree = null))
+        .finally(() => (loadingFiles = false));
     }
   });
 
@@ -188,6 +202,9 @@
         <button role="tab" aria-selected={activeTab === "changelog"} class="tab" class:active={activeTab === "changelog"} onclick={() => (activeTab = "changelog")}>
           {dict.detail.tabChangelog}
         </button>
+        <button role="tab" aria-selected={activeTab === "files"} class="tab" class:active={activeTab === "files"} onclick={() => (activeTab = "files")}>
+          {dict.detail.tabFiles}
+        </button>
       </div>
 
       <div class="tab-panel-body">
@@ -200,6 +217,21 @@
               onOpenLightbox(i >= 0 ? gallery : [src, ...gallery], Math.max(0, i));
             }}
           />
+        {:else if activeTab === "files"}
+          <div class="panel-box">
+            <h3><FileText size={14} /> <span>{dict.detail.fileTree}</span></h3>
+            {#if loadingFiles}
+              <p class="muted">...</p>
+            {:else if !fileTree || fileTree.files.length === 0}
+              <p class="muted">{dict.detail.noFileTree}</p>
+            {:else}
+              <div class="tree-scroll">
+                {#each fileTree.files as f (f)}
+                  <div class="tree-line">{f}</div>
+                {/each}
+              </div>
+            {/if}
+          </div>
         {:else if selectedVersion}
           <div class="cl-meta tabular">
             <strong>v{selectedVersion.version}</strong>
@@ -226,9 +258,13 @@
   .top-bar { display: flex; align-items: center; justify-content: space-between; padding: 14px 26px 10px; border-bottom: 1px solid var(--border-subtle); }
   .scroll { flex: 1; overflow-y: auto; padding: 20px 26px 36px; display: flex; flex-direction: column; gap: 20px; }
   .hero { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 22px; align-items: start; }
-  .hero-thumb { aspect-ratio: 16 / 9; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--surface-chassis); overflow: hidden; }
-  .thumb-btn { width: 100%; height: 100%; display: block; cursor: zoom-in; }
-  .thumb-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .hero-thumb { aspect-ratio: 16 / 10; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: #121513; overflow: hidden; }
+  .thumb-btn { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 6px; cursor: zoom-in; }
+  .thumb-btn img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; display: block; }
+  .panel-box { background: var(--surface-plate); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px 16px; }
+  .panel-box h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .tree-scroll { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+  .tree-line { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--ink-secondary); padding: 4px 8px; background: var(--surface-bench); border-radius: 3px; overflow-wrap: anywhere; }
   .thumb-empty { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: var(--ink-muted); }
   .hero-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .title-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

@@ -485,24 +485,29 @@
   }
 
   .hero-thumb {
-    aspect-ratio: 16 / 9;
+    aspect-ratio: 16 / 10;
     border-radius: var(--radius-md);
     border: 1px solid var(--border-strong);
-    background: var(--surface-chassis);
+    background: #121513;
     overflow: hidden;
   }
 
   .thumb-btn {
     width: 100%;
     height: 100%;
-    display: block;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px;
     cursor: zoom-in;
   }
 
   .thumb-btn img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
     display: block;
   }
 
@@ -630,7 +635,8 @@
   .gal-thumb img {
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
+    background: #121513;
     display: block;
   }
 

@@ -41,6 +41,7 @@
 
   let installDeps = $state(true);
   let overwriteConflicts = $state(false);
+  let confirmIncompat = $state(false);
   let showFiles = $state(false);
   let localName = $state("");
   let localVersion = $state("1.0.0");
@@ -64,6 +65,7 @@
       lastKey = key;
       installDeps = true;
       overwriteConflicts = false;
+      confirmIncompat = false;
       showFiles = false;
       if (payload.kind === "local") {
         if (payload.plan.matchedMod && payload.plan.matchedVersion) {
@@ -110,9 +112,11 @@
       ? (payload.plan.fileTree?.files ?? [])
       : payload.plan.archive.files.map((f) => f.relPath)
   );
+  const isIncompatible = $derived(payload.plan.sptCompat === "incompatible");
   const blockedByProcess = $derived(runningNames.length > 0);
   const blockedByConflict = $derived(conflicts.length > 0 && !overwriteConflicts);
-  const canConfirm = $derived(!busy && !blockedByProcess && !blockedByConflict);
+  const blockedByIncompat = $derived(isIncompatible && !confirmIncompat);
+  const canConfirm = $derived(!busy && !blockedByProcess && !blockedByConflict && !blockedByIncompat);
 
   function submit() {
     if (!canConfirm) return;
@@ -268,6 +272,20 @@
         </div>
       {/if}
 
+      {#if isIncompatible}
+        <div class="alert alert-fault">
+          <AlertTriangle size={16} />
+          <div class="conflict-col">
+            <strong>{dict.installModal.incompatTitle}</strong>
+            <span class="small">{dict.installModal.incompatHint}</span>
+            <label class="check-line">
+              <input type="checkbox" bind:checked={confirmIncompat} />
+              <span>{dict.installModal.incompatConfirm}</span>
+            </label>
+          </div>
+        </div>
+      {/if}
+
       {#if conflicts.length > 0}
         <div class="alert alert-warn">
           <AlertTriangle size={16} />
@@ -362,7 +380,8 @@
   .thumb {
     width: 72px;
     height: 44px;
-    object-fit: cover;
+    object-fit: contain;
+    background: #121513;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
     flex-shrink: 0;

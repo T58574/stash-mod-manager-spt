@@ -373,6 +373,17 @@
     }
   }
 
+  async function handleSetModVersion(modId: string, version: string) {
+    try {
+      await api.setModVersion(modId, version);
+      await refreshLibrary();
+      updatesData = null;
+      notify("success", dict.library.versionUpdatedToast);
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    }
+  }
+
   async function handleSaveProfile(name: string) {
     try {
       await api.saveProfile(name);
@@ -548,6 +559,7 @@
           onLoadFiles={api.getModFilesList}
           onRemoveMod={handleRemoveMod}
           onRelinkMod={handleRelinkMod}
+          onSetVersion={handleSetModVersion}
           onSaveProfile={handleSaveProfile}
           onApplyProfile={handleApplyProfile}
           onDeleteProfile={handleDeleteProfile}

@@ -108,7 +108,28 @@ pub fn launch_launcher(state: State<'_, AppState>) -> AppResult<()> {
 
 #[tauri::command]
 pub fn list_installed_mods(state: State<'_, AppState>) -> AppResult<Vec<InstalledMod>> {
-    state.db.list_mods()
+    let spt_root = state.db.load_settings()?.spt_root;
+    let spt_version = spt_root
+        .as_deref()
+        .and_then(|r| resolve_effective_spt_version(&state.db, Some(Path::new(r))));
+    let mut mods = state.db.list_mods()?;
+    for m in &mut mods {
+        m.spt_compat = crate::spt::check_spt_compat(
+            m.spt_constraint.as_deref(),
+            spt_version.as_deref(),
+        )
+        .to_string();
+    }
+    Ok(mods)
+}
+
+#[tauri::command]
+pub fn set_mod_version(
+    state: State<'_, AppState>,
+    mod_id: String,
+    version: String,
+) -> AppResult<()> {
+    state.db.set_mod_version(&mod_id, &version)
 }
 
 #[tauri::command]
@@ -218,6 +239,16 @@ pub async fn get_forge_install_plan(
         None => Vec::new(),
     };
 
+    let spt_compat = crate::spt::check_spt_compat(
+        version.spt_version_constraint.as_deref(),
+        if spt_version.is_empty() {
+            None
+        } else {
+            Some(spt_version.as_str())
+        },
+    )
+    .to_string();
+
     Ok(ForgeInstallPlan {
         mod_detail: detail.summary,
         version,
@@ -226,6 +257,7 @@ pub async fn get_forge_install_plan(
         conflicts,
         running: check_running_processes(),
         existing_mod_id,
+        spt_compat,
     })
 }
 
@@ -405,6 +437,14 @@ pub async fn inspect_local_archive(
     };
     let conflicts = detect_conflicts(&state.db, &root, &rel_paths, existing_mod_id.as_deref())?;
 
+    let spt_compat = crate::spt::check_spt_compat(
+        matched_version
+            .as_ref()
+            .and_then(|v| v.spt_version_constraint.as_deref()),
+        spt_version.as_deref(),
+    )
+    .to_string();
+
     Ok(LocalMatchResult {
         archive,
         matched_mod,
@@ -414,6 +454,7 @@ pub async fn inspect_local_archive(
         conflicts,
         running: check_running_processes(),
         existing_mod_id,
+        spt_compat,
     })
 }
 
@@ -919,6 +960,18 @@ pub async fn install_forge_addon(
 
     let _ = std::fs::remove_dir_all(&dl_dir);
     res
+}
+
+#[tauri::command]
+pub async fn get_forge_addon_file_tree(
+    state: State<'_, AppState>,
+    addon_id: i64,
+    version_id: i64,
+) -> AppResult<Option<crate::models::ForgeFileTree>> {
+    state
+        .forge
+        .get_addon_file_tree(&state.db, addon_id, version_id)
+        .await
 }
 
 #[tauri::command]

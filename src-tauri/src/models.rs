@@ -113,10 +113,16 @@ pub struct InstalledMod {
     pub updated_at: String,
     pub dependencies: Vec<ModDependencyRecord>,
     pub conflicts: Vec<String>,
+    #[serde(default = "default_unknown")]
+    pub spt_compat: String,
 }
 
 fn default_item_kind() -> String {
     "mod".to_string()
+}
+
+fn default_unknown() -> String {
+    "unknown".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,6 +175,8 @@ pub struct LocalMatchResult {
     pub conflicts: Vec<InstallConflict>,
     pub running: RunningProcesses,
     pub existing_mod_id: Option<String>,
+    #[serde(default = "default_unknown")]
+    pub spt_compat: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -402,6 +410,8 @@ pub struct ForgeInstallPlan {
     pub conflicts: Vec<InstallConflict>,
     pub running: RunningProcesses,
     pub existing_mod_id: Option<String>,
+    #[serde(default = "default_unknown")]
+    pub spt_compat: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

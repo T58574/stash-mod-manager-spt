@@ -211,6 +211,26 @@ fn normalize_entries(raw_entries: &[(String, u64)]) -> AppResult<(Vec<ArchiveFil
     Ok((out, wrapper_stripped))
 }
 
+pub fn is_protected_spt_core_file(rel_path: &str) -> bool {
+    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "escapefromtarkov.exe"
+            | "escapefromtarkov_be.exe"
+            | "unityplayer.dll"
+            | "winhttp.dll"
+            | "doorstop_config.ini"
+            | ".doorstop_version"
+            | "uninstall.exe"
+            | "spt_runtime/spt.server.exe"
+            | "spt_runtime/spt.launcher.exe"
+            | "spt_runtime/spt.server.dll"
+            | "bepinex/patchers/spt-prepatch.dll"
+    ) || lower.starts_with("bepinex/core/")
+        || lower.starts_with("bepinex/plugins/spt/")
+        || (lower.starts_with("spt_runtime/sptarkov.") && lower.ends_with(".dll"))
+}
+
 pub fn classify_path(rel_path: &str) -> (&'static str, bool) {
     let lower = rel_path.to_ascii_lowercase();
     let is_config = lower.starts_with("bepinex/config/")
@@ -461,5 +481,16 @@ mod tests {
         assert_eq!(staged[0].layer, "patcher");
         assert_eq!(staged[0].size, 11);
         assert_eq!(staged[0].sha256, sha256_file(&staged[0].staged_path).unwrap());
+    }
+
+    #[test]
+    fn identifies_protected_spt_core_files() {
+        assert!(is_protected_spt_core_file("BepInEx/core/BepInEx.dll"));
+        assert!(is_protected_spt_core_file("BepInEx/plugins/spt/spt-core.dll"));
+        assert!(is_protected_spt_core_file("BepInEx/patchers/spt-prepatch.dll"));
+        assert!(is_protected_spt_core_file("SPT_Runtime/SPT.Server.exe"));
+        assert!(is_protected_spt_core_file("SPT_Runtime/SPTarkov.Server.Core.dll"));
+        assert!(!is_protected_spt_core_file("BepInEx/plugins/Realism/spt-plates-overhaul.dll"));
+        assert!(!is_protected_spt_core_file("SPT_Runtime/user/mods/my-mod/my-mod.dll"));
     }
 }

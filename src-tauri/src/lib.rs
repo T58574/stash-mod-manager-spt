@@ -127,7 +127,9 @@ pub fn run() {
             commands::preview_import_modlist,
             commands::search_forge_addons,
             commands::get_forge_addon_detail,
+            commands::get_forge_addon_file_tree,
             commands::install_forge_addon,
+            commands::set_mod_version,
             commands::list_log_sources,
             commands::read_log_source,
         ])

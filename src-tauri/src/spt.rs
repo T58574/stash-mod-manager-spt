@@ -131,6 +131,81 @@ fn format_version(major: u16, minor: u16, patch: u16, build: u16) -> String {
     }
 }
 
+/// Evaluate whether a Forge/SPT SemVer constraint matches an installed SPT version.
+/// Returns `"compatible"`, `"incompatible"`, or `"unknown"`.
+pub fn check_spt_compat(constraint: Option<&str>, spt_version: Option<&str>) -> &'static str {
+    let (Some(raw_c), Some(raw_v)) = (constraint, spt_version) else {
+        return "unknown";
+    };
+    let c = raw_c.trim();
+    let v_str = raw_v.trim().trim_start_matches('v').trim_start_matches('V');
+    if c.is_empty() || v_str.is_empty() {
+        return "unknown";
+    }
+    let Ok(version) = parse_lenient_semver(v_str) else {
+        return "unknown";
+    };
+    // Support space-separated ranges like ">=4.0.0 <4.1.0" as well as comma-separated and x/X wildcards.
+    let normalized = normalize_semver_req(c);
+    let Ok(req) = semver::VersionReq::parse(&normalized) else {
+        return "unknown";
+    };
+    if req.matches(&version) {
+        "compatible"
+    } else {
+        "incompatible"
+    }
+}
+
+fn parse_lenient_semver(v: &str) -> Result<semver::Version, semver::Error> {
+    if let Ok(parsed) = semver::Version::parse(v) {
+        return Ok(parsed);
+    }
+    let parts: Vec<&str> = v.split('.').collect();
+    if parts.len() == 2 {
+        return semver::Version::parse(&format!("{}.{}.0", parts[0], parts[1]));
+    }
+    if parts.len() == 1 {
+        return semver::Version::parse(&format!("{}.0.0", parts[0]));
+    }
+    semver::Version::parse(v)
+}
+
+fn normalize_semver_req(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .replace('X', "x")
+        .replace('*', "x");
+    // Convert whitespace-separated comparator pairs (e.g. ">=4.0.0 <4.1.0") to comma-separated for semver crate.
+    let tokens: Vec<&str> = trimmed.split([',', ' ']).filter(|s| !s.is_empty()).collect();
+    let mut joined = Vec::new();
+    for tok in tokens {
+        let t = tok.trim_start_matches('v').trim_start_matches('V');
+        if t.contains('x') {
+            // "~4.1.x" -> "~4.1", "4.1.x" -> "4.1"
+            let base = t
+                .trim_start_matches('~')
+                .trim_start_matches('^')
+                .split('.')
+                .take_while(|p| *p != "x")
+                .collect::<Vec<_>>()
+                .join(".");
+            if !base.is_empty() {
+                joined.push(if t.starts_with('~') {
+                    format!("~{base}")
+                } else if t.starts_with('^') {
+                    format!("^{base}")
+                } else {
+                    base
+                });
+                continue;
+            }
+        }
+        joined.push(t.to_string());
+    }
+    joined.join(", ")
+}
+
 pub fn check_running_processes() -> RunningProcesses {
     let mut running = RunningProcesses {
         server: false,
@@ -248,5 +323,16 @@ mod tests {
     fn formats_version_without_trailing_zero_build() {
         assert_eq!(format_version(4, 1, 7, 0), "4.1.7");
         assert_eq!(format_version(0, 16, 9, 40743), "0.16.9.40743");
+    }
+
+    #[test]
+    fn evaluates_spt_semver_ranges_strictly() {
+        assert_eq!(check_spt_compat(Some("4.1.x"), Some("4.1.7")), "compatible");
+        assert_eq!(check_spt_compat(Some("~4.1.0"), Some("4.1.7")), "compatible");
+        assert_eq!(check_spt_compat(Some(">=4.0.0 <4.1.0"), Some("4.1.6")), "incompatible");
+        assert_eq!(check_spt_compat(Some(">=4.0.0 <4.1.0"), Some("4.0.13")), "compatible");
+        assert_eq!(check_spt_compat(Some("~4.0.0"), Some("4.1.7")), "incompatible");
+        assert_eq!(check_spt_compat(Some("4.1.6"), Some("4.1.6")), "compatible");
+        assert_eq!(check_spt_compat(None, Some("4.1.7")), "unknown");
     }
 }

@@ -392,6 +392,22 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_mod_version(&self, mod_id: &str, version: &str) -> AppResult<()> {
+        let clean = version.trim();
+        if clean.is_empty() {
+            return Err(crate::error::AppError::coded(
+                "INVALID_INPUT",
+                "Version cannot be empty.",
+            ));
+        }
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "UPDATE mods SET version = ?1, updated_at = ?2 WHERE id = ?3",
+            params![clean, now_iso_utc(), mod_id],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_mod(&self, mod_id: &str) -> AppResult<()> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.execute("DELETE FROM mods WHERE id = ?1", params![mod_id])?;
@@ -662,6 +678,7 @@ impl Database {
                 file_count: *file_counts.get(&id).unwrap_or(&0),
                 dependencies: deps_by_mod.remove(&id).unwrap_or_default(),
                 conflicts: conflict_paths_by_mod.remove(&id).unwrap_or_default(),
+                spt_compat: "unknown".to_string(),
                 id,
                 item_kind: r.get(1)?,
                 forge_id: r.get(2)?,
@@ -916,6 +933,7 @@ mod tests {
             updated_at: now_iso_utc(),
             dependencies: Vec::new(),
             conflicts: Vec::new(),
+            spt_compat: "unknown".to_string(),
         };
         db.upsert_mod_with_files(&addon, &[], &[]).unwrap();
         assert_eq!(db.list_mods().unwrap().len(), 2);

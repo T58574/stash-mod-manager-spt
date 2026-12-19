@@ -1,0 +1,43 @@
+# Changelog
+
+All notable changes to SPT Mod Manager are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [0.2.0] - 2026-12-19
+
+### Added
+- **Profiles**: save the current enabled/disabled mod set as a named profile (e.g. Solo, Fika), switch profiles with delta toggling, and delete profiles.
+- **Shareable mod lists**: export installed mods to `spt-mod-manager/modlist@1` JSON without machine paths and import lists to install missing Forge entries in one batch.
+- **Forge Addons**: browse and install Forge addons (`/api/v0/addons`) in Discover (`Mods / Addons` switcher) and from a mod's `Addons` tab, with verified file-tree preview and collision-free `item_kind` tracking.
+- **Log & error viewer**: inspect the tail (last 200 KB) of `BepInEx/LogOutput.log`, `SPT_Runtime/user/logs/Launcher.log`, the newest server log, and EFT error logs with severity counts, filtering, and one-click error copy.
+- **Match on Forge (re-link)**: match already-installed local mods against Forge without reinstalling, updating metadata/thumbnails and warning about missing required dependencies.
+- **Set installed version**: manually override a tracked mod's version string directly from the library row.
+- **SPT core file protection**: block mod archives from overwriting core Tarkov, BepInEx, or SPT runtime binaries (`EscapeFromTarkov.exe`, `UnityPlayer.dll`, `SPT_Runtime/SPTarkov.*.dll`, `BepInEx/core/**`, `BepInEx/plugins/spt/**`, `BepInEx/patchers/spt-prepatch.dll`).
+- **Strict SemVer compatibility checks**: evaluate SPT ranges (`>=4.0.0 <4.1.0`, `~4.1.0`, `4.1.x`) strictly with `semver`. Flag incompatible enabled server mods in red (SPT 4 stops loading server mods on any mismatch) and require confirmation before installing mismatched versions.
+- **Infinite scroll & batch size**: replace previous/next pagination in Discover with automatic infinite scroll (`IntersectionObserver`), `25 / 50` per-page selector, fallback `Load more` button, and a `Top` button.
+- **Crash recovery screen**: catch fatal uncaught JS errors and show a Reload / Copy report panel instead of a blank window.
+
+### Changed
+- **Cover image framing**: render thumbnails with `object-fit: contain` inside matte `#121513` `16:10` frames so square logos and portrait covers are no longer cropped.
+- **Download safety limits**: raised single-file limit to 2 GB and total archive/download limit to 2.5 GB/6 GB to support large map and asset addons.
+- **Database schema**: automatic idempotent migration from v0.1.0 adding `item_kind` (`UNIQUE(item_kind, forge_id)`) and `profiles` while preserving all existing mods and file manifests.
+
+### Fixed
+- **Forge local archive matching**: removed `sort=-downloads` from archive matching queries so newer/smaller mods (such as `SPT PLATES Overhaul`) rank first instead of being buried behind high-download mods; added fallback queries derived from server mod folder and plugin DLL names.
+- **Russian pluralization**: fixed file counts (`1 файл`, `2-4 файла`, `5+ файлов`).
+- **Dead code warning**: wired `get_addon_file_tree` into the addon `Files` tab.
+
+## [0.1.0] - 2026-12-19
+
+### Added
+- Initial release built with Rust, Tauri v2, and Svelte 5.
+- Welcome setup wizard with EN/RU language toggle, automatic SPT 4.x folder detection, PE version reading, and install health checks.
+- Manifest-tracked mod installation with SQLite + SHA-256 hashes, atomic enable/disable across `BepInEx/patchers`, `BepInEx/plugins`, and `SPT_Runtime/user/mods`, shared-folder safety, conflict detection, rollback, and user-edited config preservation.
+- Forge API v0 catalog browser with disk caching, sanitized HTML descriptions (`ammonia` + `DOMPurify`), interactive `tabset` tabs, image lightbox, Markdown changelogs, dependency resolution, verified `file-tree`, and update checker.
+- Drag-and-drop `.zip` installation with `zip-slip`, symlink, and legacy SPT 3.x rejection.
+- Built-in launch controls for `SPT.Server.exe` and `SPT.Launcher.exe` with running-process protection.
+
+### Fixed
+- **Forge thumbnails**: added SSRF-locked `forgeimg` custom URI scheme protocol proxying and caching `https://files.sp-mod.com/` images with `Referer: https://sp-mod.com/` to resolve HTTP 403 hotlink blocks.
+- **False offline banner**: fresh disk cache hits no longer report `from_cache = true`.
+- **Self-update conflicts**: `detect_conflicts` no longer flags a mod's own files as untracked conflicts during updates.

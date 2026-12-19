@@ -67,6 +67,7 @@ export interface InstalledMod {
   updatedAt: string;
   dependencies: ModDependencyRecord[];
   conflicts: string[];
+  sptCompat: string;
 }
 
 export interface ConflictEntry {
@@ -219,6 +220,7 @@ export interface LocalMatchResult {
   conflicts: InstallConflict[];
   running: RunningProcesses;
   existingModId: string | null;
+  sptCompat: string;
 }
 
 export interface ForgeInstallPlan {
@@ -229,6 +231,7 @@ export interface ForgeInstallPlan {
   conflicts: InstallConflict[];
   running: RunningProcesses;
   existingModId: string | null;
+  sptCompat: string;
 }
 
 export interface InstallMetaInput {
@@ -504,8 +507,12 @@ export const api = {
     }),
   getForgeAddonDetail: (addonId: number, forceRefresh = false) =>
     invoke<ForgeAddonDetail>("get_forge_addon_detail", { addonId, forceRefresh }),
+  getForgeAddonFileTree: (addonId: number, versionId: number) =>
+    invoke<ForgeFileTree | null>("get_forge_addon_file_tree", { addonId, versionId }),
   installForgeAddon: (addonId: number, versionId: number | undefined, overwriteConflicts: boolean) =>
     invoke<InstallResult>("install_forge_addon", { addonId, versionId, overwriteConflicts }),
+  setModVersion: (modId: string, version: string) =>
+    invoke<void>("set_mod_version", { modId, version }),
   listLogSources: () => invoke<LogSourceInfo[]>("list_log_sources"),
   readLogSource: (sourceId: string, maxLines = 600) =>
     invoke<LogContentResponse>("read_log_source", { sourceId, maxLines }),

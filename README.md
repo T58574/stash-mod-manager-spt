@@ -16,6 +16,13 @@ Built with Rust, Tauri v2, and Svelte 5 for low memory footprint, safe manifest-
 - **Forge Addons & re-linking**: Browse and install Forge addons (`/api/v0/addons`) without ID collisions, and match already-installed local mods back to Forge using relevance search and archive path fallbacks.
 - **Log & error viewer**: Inspect tails of `BepInEx/LogOutput.log`, `SPT_Runtime/user/logs/Launcher.log`, newest server log, and EFT error logs with warning/error filtering and one-click copy.
 - **Built-in launch controls**: Start `SPT.Server.exe` and `SPT.Launcher.exe` directly with live process status.
+- **Core protection & SemVer checks**: Blocks mods from overwriting SPT/Tarkov/BepInEx core files, checks SemVer compatibility ranges strictly (flagging incompatible server mods), and supports manual version overrides.
+- **Infinite scroll catalog**: Seamless `IntersectionObserver` browsing with `25 / 50` batch size (Forge API max `per_page` is 50) and uncropped `object-fit: contain` cover framing.
+
+## Limitations
+
+- Archives are currently `.zip` only (`.7z` and `.rar` are planned).
+- Releases are tracked in [CHANGELOG.md](CHANGELOG.md). See [CONTRIBUTING.md](CONTRIBUTING.md) for release and tagging rules.
 
 ## Requirements
 

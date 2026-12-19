@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Search, Download, ChevronLeft, ChevronRight, Package, WifiOff } from "@lucide/svelte";
+  import { Search, Download, ArrowUp, Package, WifiOff } from "@lucide/svelte";
   import {
     api,
     type ForgeAddonSummary,
@@ -36,6 +36,7 @@
   let categoryId = $state(0);
   let fikaOnly = $state(false);
   let sort = $state("-downloads");
+  let perPage = $state(25);
   let page = $state(1);
 
   let categories = $state<ForgeCategory[]>([]);
@@ -46,9 +47,13 @@
   let lastPage = $state(1);
   let fromCache = $state(false);
   let loading = $state(false);
+  let loadingMore = $state(false);
   let errorMsg = $state<string | null>(null);
   let booted = $state(false);
   let brokenThumbs = $state<Record<string, boolean>>({});
+  let scrollEl = $state<HTMLDivElement | null>(null);
+  let sentinelEl = $state<HTMLDivElement | null>(null);
+  let showTopBtn = $state(false);
 
   const installedIds = $derived(
     new Set(
@@ -83,18 +88,29 @@
     }
   });
 
-  async function loadPage(targetPage: number) {
-    loading = true;
-    errorMsg = null;
+  async function loadPage(targetPage: number, append = false) {
+    if (append) {
+      if (loading || loadingMore || page >= lastPage) return;
+      loadingMore = true;
+    } else {
+      loading = true;
+      errorMsg = null;
+      if (scrollEl) scrollEl.scrollTop = 0;
+    }
     try {
       if (catalogTab === "addons") {
         const res = await api.searchForgeAddons({
           query: query.trim() || undefined,
           sort,
           page: targetPage,
-          perPage: 24,
+          perPage,
         });
-        addons = res.items;
+        if (append) {
+          const seen = new Set(addons.map((a) => a.id));
+          addons = [...addons, ...res.items.filter((a) => !seen.has(a.id))];
+        } else {
+          addons = res.items;
+        }
         items = [];
         page = res.currentPage;
         lastPage = Math.max(1, res.lastPage);
@@ -108,9 +124,14 @@
           fikaOnly: fikaOnly || undefined,
           sort,
           page: targetPage,
-          perPage: 24,
+          perPage,
         });
-        items = res.items;
+        if (append) {
+          const seen = new Set(items.map((m) => m.id));
+          items = [...items, ...res.items.filter((m) => !seen.has(m.id))];
+        } else {
+          items = res.items;
+        }
         addons = [];
         page = res.currentPage;
         lastPage = Math.max(1, res.lastPage);
@@ -118,12 +139,39 @@
         fromCache = res.fromCache;
       }
     } catch (e) {
-      errorMsg = translateError(lang, e);
-      items = [];
-      addons = [];
+      if (!append) {
+        errorMsg = translateError(lang, e);
+        items = [];
+        addons = [];
+      }
     } finally {
       loading = false;
+      loadingMore = false;
     }
+  }
+
+  $effect(() => {
+    const sentinel = sentinelEl;
+    const root = scrollEl;
+    if (!sentinel || !root || page >= lastPage) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting) && !loading && !loadingMore && page < lastPage) {
+          loadPage(page + 1, true);
+        }
+      },
+      { root, rootMargin: "260px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  });
+
+  function onScroll() {
+    showTopBtn = (scrollEl?.scrollTop ?? 0) > 520;
+  }
+
+  function scrollToTop() {
+    scrollEl?.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function switchCatalog(next: "mods" | "addons") {
@@ -199,6 +247,16 @@
       {/if}
     </select>
 
+    <select
+      class="field tabular"
+      aria-label={dict.discover.perPageLabel}
+      bind:value={perPage}
+      onchange={() => loadPage(1)}
+    >
+      <option value={25}>25</option>
+      <option value={50}>50</option>
+    </select>
+
     {#if catalogTab === "mods"}
       <label class="fika-toggle">
         <input type="checkbox" bind:checked={fikaOnly} onchange={() => loadPage(1)} />
@@ -216,7 +274,7 @@
     </div>
   {/if}
 
-  <div class="page-scroll">
+  <div class="page-scroll" bind:this={scrollEl} onscroll={onScroll}>
     {#if loading}
       <div class="grid">
         {#each Array(9) as _, i (i)}
@@ -284,27 +342,20 @@
         {/each}
       </div>
 
-      {#if lastPage > 1}
-        <div class="pager">
+      <div class="scroll-footer" bind:this={sentinelEl}>
+        <span class="footer-count tabular">
+          {dict.discover.showingOf} {addons.length} / {total}
+        </span>
+        {#if page < lastPage}
           <button
             class="btn btn-secondary btn-sm"
-            disabled={page <= 1}
-            onclick={() => loadPage(page - 1)}
+            disabled={loadingMore}
+            onclick={() => loadPage(page + 1, true)}
           >
-            <ChevronLeft size={14} />
-            <span>{dict.discover.prevPage}</span>
+            {loadingMore ? dict.discover.loadingMore : dict.discover.loadMore}
           </button>
-          <span class="pager-label tabular">{dict.discover.pageOf} {page} / {lastPage}</span>
-          <button
-            class="btn btn-secondary btn-sm"
-            disabled={page >= lastPage}
-            onclick={() => loadPage(page + 1)}
-          >
-            <span>{dict.discover.nextPage}</span>
-            <ChevronRight size={14} />
-          </button>
-        </div>
-      {/if}
+        {/if}
+      </div>
     {:else}
       <div class="grid">
         {#each items as mod (mod.id)}
@@ -349,29 +400,29 @@
         {/each}
       </div>
 
-      {#if lastPage > 1}
-        <div class="pager">
+      <div class="scroll-footer" bind:this={sentinelEl}>
+        <span class="footer-count tabular">
+          {dict.discover.showingOf} {items.length} / {total}
+        </span>
+        {#if page < lastPage}
           <button
             class="btn btn-secondary btn-sm"
-            disabled={page <= 1}
-            onclick={() => loadPage(page - 1)}
+            disabled={loadingMore}
+            onclick={() => loadPage(page + 1, true)}
           >
-            <ChevronLeft size={14} />
-            <span>{dict.discover.prevPage}</span>
+            {loadingMore ? dict.discover.loadingMore : dict.discover.loadMore}
           </button>
-          <span class="pager-label tabular">{dict.discover.pageOf} {page} / {lastPage}</span>
-          <button
-            class="btn btn-secondary btn-sm"
-            disabled={page >= lastPage}
-            onclick={() => loadPage(page + 1)}
-          >
-            <span>{dict.discover.nextPage}</span>
-            <ChevronRight size={14} />
-          </button>
-        </div>
-      {/if}
+        {/if}
+      </div>
     {/if}
   </div>
+
+  {#if showTopBtn}
+    <button class="btn btn-secondary btn-sm top-fab" onclick={scrollToTop} aria-label={dict.discover.backToTop}>
+      <ArrowUp size={14} />
+      <span>{dict.discover.backToTop}</span>
+    </button>
+  {/if}
 </div>
 
 <style>
@@ -516,16 +567,23 @@
 
   .card-media {
     position: relative;
-    aspect-ratio: 16 / 9;
-    background: var(--surface-chassis);
+    aspect-ratio: 16 / 10;
+    background: #121513;
     border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px;
     overflow: hidden;
   }
 
   .card-media img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 3px;
     display: block;
   }
 
@@ -604,17 +662,29 @@
     gap: 5px;
   }
 
-  .pager {
+  .scroll-footer {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 14px;
-    margin-top: 22px;
+    padding: 22px 0 10px;
   }
 
-  .pager-label {
-    font-size: 13px;
-    color: var(--ink-secondary);
+  .footer-count {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .top-fab {
+    position: fixed;
+    right: 26px;
+    bottom: 22px;
+    z-index: 20;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+  }
+
+  .page {
+    position: relative;
   }
 
   .skeleton {
