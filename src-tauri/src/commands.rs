@@ -26,6 +26,7 @@ use crate::spt::{
 pub struct AppState {
     pub db: Arc<Database>,
     pub forge: ForgeClient,
+    pub img_cache_dir: PathBuf,
 }
 
 fn require_spt_root(db: &Database) -> AppResult<PathBuf> {
@@ -512,12 +513,16 @@ pub fn get_cache_stats(state: State<'_, AppState>) -> AppResult<CacheStats> {
         Ok(root) => dir_size(&backups_dir(&root)),
         Err(_) => 0,
     };
-    state.db.cache_stats(backups_bytes)
+    let img_bytes = dir_size(&state.img_cache_dir);
+    state.db.cache_stats(backups_bytes.saturating_add(img_bytes))
 }
 
 #[tauri::command]
 pub fn clear_cache(state: State<'_, AppState>, clear_backups: bool) -> AppResult<CacheStats> {
     state.db.clear_api_cache()?;
+    if state.img_cache_dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&state.img_cache_dir);
+    }
     if clear_backups {
         if let Ok(root) = require_spt_root(&state.db) {
             let bdir = backups_dir(&root);

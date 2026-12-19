@@ -1,7 +1,7 @@
 <script lang="ts">
   import { X, ChevronLeft, ChevronRight, ExternalLink, ImageOff } from "@lucide/svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { isSafeHttpUrl } from "../utils/format";
+  import { isSafeHttpUrl, proxyForgeImg } from "../utils/format";
 
   let {
     images,
@@ -78,7 +78,7 @@
         </div>
       {:else}
         <img
-          src={current}
+          src={proxyForgeImg(current)}
           alt=""
           referrerpolicy="no-referrer"
           onerror={() => (broken = true)}

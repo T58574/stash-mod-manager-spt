@@ -42,3 +42,16 @@ export function isSafeHttpUrl(url: string): boolean {
     return false;
   }
 }
+
+export function proxyForgeImg(url: string | null | undefined): string {
+  if (!url) return "";
+  try {
+    const u = new URL(url);
+    if (u.protocol === "https:" && u.hostname === "files.sp-mod.com") {
+      return `http://forgeimg.localhost/?u=${encodeURIComponent(url)}`;
+    }
+  } catch {
+    return "";
+  }
+  return url;
+}

@@ -5,7 +5,9 @@ use std::time::Duration;
 use ammonia::Builder as AmmoniaBuilder;
 use reqwest::Client;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+use url::Url;
 
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
@@ -17,7 +19,9 @@ use crate::models::{
 
 const BASE_URL: &str = "https://sp-mod.com/api/v0";
 const USER_AGENT: &str = "spt-mod-manager/0.1.0 (+https://github.com/T58574/spt-mod-manager)";
+const FORGE_REFERER: &str = "https://sp-mod.com/";
 const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 
 const TTL_STATIC_SECS: u64 = 6 * 3600;
 const TTL_LIST_SECS: u64 = 5 * 60;
@@ -50,7 +54,7 @@ impl ForgeClient {
             if let Some((payload, fresh)) = db.get_cache(cache_key, ttl_secs)? {
                 if fresh {
                     if let Ok(json) = serde_json::from_str::<Value>(&payload) {
-                        return Ok((json, true));
+                        return Ok((json, false));
                     }
                 }
             }
@@ -586,6 +590,92 @@ impl ForgeClient {
         tokio::fs::rename(&part_path, dest_path).await?;
         Ok(total)
     }
+
+    /// Fetch and disk-cache images strictly from `https://files.sp-mod.com/` with the Forge Referer.
+    pub async fn fetch_forge_image(
+        &self,
+        cache_dir: &Path,
+        raw_url: &str,
+    ) -> AppResult<(Vec<u8>, String)> {
+        let parsed = Url::parse(raw_url)
+            .map_err(|_| AppError::coded("UNSAFE_URL", "Invalid image URL."))?;
+        if parsed.scheme() != "https" || parsed.host_str() != Some("files.sp-mod.com") {
+            return Err(AppError::coded(
+                "UNSAFE_URL",
+                "Image proxy only permits https://files.sp-mod.com/ URLs.",
+            ));
+        }
+
+        let key = hex::encode(Sha256::digest(parsed.as_str().as_bytes()));
+        let bin_path = cache_dir.join(format!("{key}.bin"));
+        let ct_path = cache_dir.join(format!("{key}.ct"));
+        if bin_path.is_file() {
+            if let (Ok(bytes), Ok(ct)) = (
+                tokio::fs::read(&bin_path).await,
+                tokio::fs::read_to_string(&ct_path).await,
+            ) {
+                let ct_clean = ct.trim().to_string();
+                if !bytes.is_empty() && ct_clean.starts_with("image/") {
+                    return Ok((bytes, ct_clean));
+                }
+            }
+        }
+
+        let mut resp = self
+            .http
+            .get(parsed.as_str())
+            .header(reqwest::header::REFERER, FORGE_REFERER)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(AppError::coded(
+                "IMAGE_FETCH_FAILED",
+                format!("Image returned HTTP {}", resp.status()),
+            ));
+        }
+        if resp.url().scheme() != "https" {
+            return Err(AppError::coded(
+                "UNSAFE_URL",
+                "Image redirected to a non-HTTPS URL.",
+            ));
+        }
+
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/png")
+            .split(';')
+            .next()
+            .unwrap_or("image/png")
+            .trim()
+            .to_ascii_lowercase();
+
+        if !content_type.starts_with("image/") {
+            return Err(AppError::coded(
+                "IMAGE_FETCH_FAILED",
+                "Remote URL did not return an image content type.",
+            ));
+        }
+
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if buf.len().saturating_add(chunk.len()) > MAX_IMAGE_BYTES {
+                return Err(AppError::coded(
+                    "IMAGE_FETCH_FAILED",
+                    "Image exceeded size limit.",
+                ));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+
+        let _ = tokio::fs::create_dir_all(cache_dir).await;
+        let _ = tokio::fs::write(&bin_path, &buf).await;
+        let _ = tokio::fs::write(&ct_path, &content_type).await;
+        Ok((buf, content_type))
+    }
 }
 
 pub fn sanitize_mod_html(raw: &str) -> (String, Vec<String>) {
@@ -1074,5 +1164,21 @@ mod tests {
             guess_search_query("fontaine-spt-plates-overhaul-v0.1.0.zip"),
             "fontaine plates overhaul"
         );
+    }
+
+    #[tokio::test]
+    async fn image_proxy_rejects_non_forge_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = ForgeClient::new().unwrap();
+        for bad in [
+            "http://127.0.0.1/secret.png",
+            "http://files.sp-mod.com/mods/1.png",
+            "https://files.sp-mod.com@evil.com/mods/1.png",
+            "https://evil.com/files.sp-mod.com/1.png",
+            "file:///etc/passwd",
+        ] {
+            let err = client.fetch_forge_image(dir.path(), bad).await.unwrap_err();
+            assert_eq!(err.code(), "UNSAFE_URL", "should reject {bad}");
+        }
     }
 }

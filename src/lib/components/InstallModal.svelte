@@ -7,7 +7,7 @@
     LocalMatchResult,
   } from "../api/backend";
   import type { Dict } from "../i18n/en";
-  import { formatBytes } from "../utils/format";
+  import { formatBytes, proxyForgeImg } from "../utils/format";
 
   export type InstallModalPayload =
     | { kind: "forge"; plan: ForgeInstallPlan }
@@ -173,7 +173,7 @@
       {#if payload.kind === "forge"}
         <div class="summary-row">
           {#if payload.plan.modDetail.thumbnail}
-            <img class="thumb" src={payload.plan.modDetail.thumbnail} alt="" referrerpolicy="no-referrer" />
+            <img class="thumb" src={proxyForgeImg(payload.plan.modDetail.thumbnail)} alt="" referrerpolicy="no-referrer" />
           {:else}
             <div class="thumb thumb-fallback"><Package size={20} /></div>
           {/if}

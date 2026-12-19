@@ -9,27 +9,86 @@ mod spt;
 
 use std::sync::Arc;
 
+use tauri::http::{header, Response, StatusCode};
 use tauri::Manager;
+use url::Url;
 
 use crate::commands::AppState;
 use crate::db::Database;
 use crate::forge::ForgeClient;
+
+fn build_error_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(msg.as_bytes().to_vec())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol("forgeimg", |ctx, request, responder| {
+            let uri_str = request.uri().to_string();
+            let target_url = Url::parse(&uri_str).ok().and_then(|u| {
+                u.query_pairs()
+                    .find(|(k, _)| k == "u")
+                    .map(|(_, v)| v.into_owned())
+            });
+
+            let Some(raw_url) = target_url else {
+                responder.respond(build_error_response(StatusCode::BAD_REQUEST, "Missing u param"));
+                return;
+            };
+
+            let state = ctx.app_handle().state::<AppState>();
+            let forge = state.forge.clone();
+            let cache_dir = state.img_cache_dir.clone();
+
+            tauri::async_runtime::spawn(async move {
+                match forge.fetch_forge_image(&cache_dir, &raw_url).await {
+                    Ok((bytes, content_type)) => {
+                        let resp = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, content_type)
+                            .header(header::CACHE_CONTROL, "public, max-age=86400")
+                            .body(bytes)
+                            .unwrap_or_else(|_| {
+                                build_error_response(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "Response build error",
+                                )
+                            });
+                        responder.respond(resp);
+                    }
+                    Err(err) => {
+                        let status = if err.code() == "UNSAFE_URL" {
+                            StatusCode::FORBIDDEN
+                        } else {
+                            StatusCode::BAD_GATEWAY
+                        };
+                        responder.respond(build_error_response(status, &err.to_string()));
+                    }
+                }
+            });
+        })
         .setup(|app| {
             let data_dir = app
                 .path()
                 .app_data_dir()
                 .expect("failed to resolve app data directory");
             let db_path = data_dir.join("spt-mod-manager.sqlite");
+            let img_cache_dir = data_dir.join("img_cache");
             let db = Arc::new(Database::open(&db_path).expect("failed to initialize database"));
             let forge = ForgeClient::new().expect("failed to initialize HTTP client");
 
-            app.manage(AppState { db, forge });
+            app.manage(AppState {
+                db,
+                forge,
+                img_cache_dir,
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

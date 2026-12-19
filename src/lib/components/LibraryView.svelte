@@ -17,7 +17,7 @@
     RunningProcesses,
   } from "../api/backend";
   import type { Dict } from "../i18n/en";
-  import { formatBytes, isSafeHttpUrl } from "../utils/format";
+  import { formatBytes, isSafeHttpUrl, proxyForgeImg } from "../utils/format";
 
   type FilterKey = "all" | "enabled" | "disabled" | "conflicts";
 
@@ -198,7 +198,7 @@
         {#each filteredMods as mod (mod.id)}
           <div class="manifest-row" class:disabled={!mod.enabled}>
             {#if mod.thumbnailUrl}
-              <img class="row-thumb" src={mod.thumbnailUrl} alt="" loading="lazy" referrerpolicy="no-referrer" />
+              <img class="row-thumb" src={proxyForgeImg(mod.thumbnailUrl)} alt="" loading="lazy" referrerpolicy="no-referrer" />
             {:else}
               <div class="row-thumb row-thumb-empty"><Package size={18} /></div>
             {/if}

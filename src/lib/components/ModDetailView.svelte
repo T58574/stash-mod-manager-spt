@@ -19,7 +19,7 @@
   } from "../api/backend";
   import type { Dict } from "../i18n/en";
   import { translateError } from "../i18n";
-  import { formatBytes, formatDate, formatNumber, isSafeHttpUrl } from "../utils/format";
+  import { formatBytes, formatDate, formatNumber, isSafeHttpUrl, proxyForgeImg } from "../utils/format";
   import { renderSafeMarkdown } from "../utils/markdown";
   import HtmlDescription from "./HtmlDescription.svelte";
 
@@ -187,7 +187,7 @@
         <div class="hero-thumb">
           {#if detail.summary.thumbnail}
             <button class="thumb-btn" onclick={() => handleImageClick(detail!.summary.thumbnail!)}>
-              <img src={detail.summary.thumbnail} alt="" referrerpolicy="no-referrer" />
+              <img src={proxyForgeImg(detail.summary.thumbnail)} alt="" referrerpolicy="no-referrer" />
             </button>
           {:else}
             <div class="thumb-empty"><Package size={30} /></div>
@@ -278,7 +278,7 @@
           <div class="gallery-row">
             {#each gallery as img, i (img)}
               <button class="gal-thumb" onclick={() => onOpenLightbox(gallery, i)}>
-                <img src={img} alt="" loading="lazy" referrerpolicy="no-referrer" />
+                <img src={proxyForgeImg(img)} alt="" loading="lazy" referrerpolicy="no-referrer" />
               </button>
             {/each}
           </div>

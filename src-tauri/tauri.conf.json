@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' https: http: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://sp-mod.com https://files.sp-mod.com"
+      "csp": "default-src 'self'; img-src 'self' http://forgeimg.localhost forgeimg: https: http: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://sp-mod.com https://files.sp-mod.com"
     }
   },
   "bundle": {

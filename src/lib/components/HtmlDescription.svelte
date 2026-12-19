@@ -1,7 +1,7 @@
 <script lang="ts">
   import DOMPurify from "dompurify";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { isSafeHttpUrl } from "../utils/format";
+  import { isSafeHttpUrl, proxyForgeImg } from "../utils/format";
 
   type Segment =
     | { kind: "html"; html: string }
@@ -20,11 +20,23 @@
   let activeTabs = $state<Record<number, number>>({});
 
   function sanitizeFragment(fragment: string): string {
-    return DOMPurify.sanitize(fragment, {
+    const clean = DOMPurify.sanitize(fragment, {
       ALLOWED_URI_REGEXP: /^https?:\/\//i,
       ADD_ATTR: ["target", "rel", "loading", "referrerpolicy"],
       FORBID_TAGS: ["script", "iframe", "object", "embed", "style", "form"],
     });
+    const doc = new DOMParser().parseFromString(clean, "text/html");
+    for (const img of Array.from(doc.querySelectorAll("img"))) {
+      const orig = img.getAttribute("src");
+      if (orig && isSafeHttpUrl(orig)) {
+        const proxied = proxyForgeImg(orig);
+        if (proxied !== orig) {
+          img.setAttribute("data-orig-src", orig);
+          img.setAttribute("src", proxied);
+        }
+      }
+    }
+    return doc.body.innerHTML;
   }
 
   const segments = $derived.by<Segment[]>(() => {
@@ -72,7 +84,8 @@
     const target = e.target as HTMLElement | null;
     if (!target) return;
     if (target.tagName === "IMG") {
-      const src = (target as HTMLImageElement).getAttribute("src");
+      const img = target as HTMLImageElement;
+      const src = img.getAttribute("data-orig-src") ?? img.getAttribute("src");
       if (src && isSafeHttpUrl(src)) {
         e.preventDefault();
         onImageClick(src);

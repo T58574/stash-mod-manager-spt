@@ -2,7 +2,7 @@
   import { RefreshCw, ArrowUpCircle, CheckCircle2, AlertTriangle, Package, WifiOff } from "@lucide/svelte";
   import type { UpdateCheckEntry, UpdatesResponse } from "../api/backend";
   import type { Dict } from "../i18n/en";
-  import { formatBytes } from "../utils/format";
+  import { formatBytes, proxyForgeImg } from "../utils/format";
 
   let {
     dict,
@@ -105,7 +105,7 @@
             {#each data.updates as u (u.installedModId)}
               <div class="row">
                 {#if u.thumbnailUrl}
-                  <img class="thumb" src={u.thumbnailUrl} alt="" loading="lazy" referrerpolicy="no-referrer" />
+                  <img class="thumb" src={proxyForgeImg(u.thumbnailUrl)} alt="" loading="lazy" referrerpolicy="no-referrer" />
                 {:else}
                   <div class="thumb thumb-empty"><Package size={16} /></div>
                 {/if}

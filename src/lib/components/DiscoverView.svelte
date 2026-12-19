@@ -9,7 +9,7 @@
   } from "../api/backend";
   import type { Dict } from "../i18n/en";
   import { translateError } from "../i18n";
-  import { formatNumber, minorBranch } from "../utils/format";
+  import { formatNumber, minorBranch, proxyForgeImg } from "../utils/format";
 
   let {
     dict,
@@ -43,6 +43,7 @@
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
   let booted = $state(false);
+  let brokenThumbs = $state<Record<number, boolean>>({});
 
   const installedIds = $derived(
     new Set(installedMods.map((m) => m.forgeId).filter((x): x is number => x !== null))
@@ -190,8 +191,14 @@
         {#each items as mod (mod.id)}
           <button class="card" onclick={() => onSelectMod(mod.id)}>
             <div class="card-media">
-              {#if mod.thumbnail}
-                <img src={mod.thumbnail} alt="" loading="lazy" referrerpolicy="no-referrer" />
+              {#if mod.thumbnail && !brokenThumbs[mod.id]}
+                <img
+                  src={proxyForgeImg(mod.thumbnail)}
+                  alt=""
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                  onerror={() => (brokenThumbs[mod.id] = true)}
+                />
               {:else}
                 <div class="media-empty"><Package size={24} /></div>
               {/if}
