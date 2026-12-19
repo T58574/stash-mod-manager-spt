@@ -339,7 +339,12 @@ fn install_from_zip_inner(
         let bdir = backups_dir(spt_root);
         let _ = fs::create_dir_all(&bdir);
         let safe_ver = sanitize_slug(&meta.version);
-        let backup_zip = bdir.join(format!("{mod_id}-{safe_ver}.zip"));
+        let ext = if crate::archive::is_sevenz_file(zip_path) {
+            "7z"
+        } else {
+            "zip"
+        };
+        let backup_zip = bdir.join(format!("{mod_id}-{safe_ver}.{ext}"));
         let _ = fs::copy(zip_path, backup_zip);
     }
 

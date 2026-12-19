@@ -1,6 +1,6 @@
 [package]
 name = "stash-mod-manager"
-version = "0.4.0"
+version = "0.4.1"
 description = "Fast, lightweight desktop mod manager for Single Player Tushonka (SPT 4.x)"
 authors = ["T58574"]
 license = "MIT"
@@ -25,6 +25,8 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "fs", "io-u
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 zip = { version = "9.10", default-features = false, features = ["deflate", "deflate64", "bzip2", "zstd", "lzma"] }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["bzip2", "deflate", "ppmd", "zstd"] }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["bzip2", "deflate", "ppmd", "zstd"] }
 ammonia = "4.2"
 sha2 = "0.11"
 hex = "0.4"

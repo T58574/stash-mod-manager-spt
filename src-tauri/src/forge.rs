@@ -958,6 +958,8 @@ fn guess_search_query(file_name: &str) -> String {
     let stem = file_name
         .strip_suffix(".zip")
         .or_else(|| file_name.strip_suffix(".ZIP"))
+        .or_else(|| file_name.strip_suffix(".7z"))
+        .or_else(|| file_name.strip_suffix(".7Z"))
         .unwrap_or(file_name);
 
     let tokens: Vec<&str> = stem

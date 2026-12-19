@@ -18,6 +18,8 @@ pub enum AppError {
     Json(#[from] serde_json::Error),
     #[error("Archive error: {0}")]
     Zip(#[from] zip::result::ZipError),
+    #[error("Archive error: {0}")]
+    SevenZ(#[from] sevenz_rust2::Error),
 }
 
 impl AppError {
@@ -35,7 +37,7 @@ impl AppError {
             Self::Db(_) => "DB_ERROR",
             Self::Http(_) => "NETWORK_ERROR",
             Self::Json(_) => "PARSE_ERROR",
-            Self::Zip(_) => "ARCHIVE_ERROR",
+            Self::Zip(_) | Self::SevenZ(_) => "ARCHIVE_ERROR",
         }
     }
 }
