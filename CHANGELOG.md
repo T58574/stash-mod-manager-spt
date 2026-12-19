@@ -3,6 +3,19 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-19
+
+### Added
+- **`.7z` (7-Zip) archive support**: added pure-Rust `.7z` inspection and extraction via `sevenz-rust2` with magic-byte format detection, enforcing the same path-traversal, entry-count, size, and protected SPT core file checks as `.zip` archives. Both drag-and-drop and the local archive picker now accept `.7z` alongside `.zip`, and backups keep the original archive extension.
+
+### Fixed
+- **Mods packaged as `.7z` failed to install**: installing mods whose archives or dependencies are distributed as `.7z` (such as BigBrain, Waypoints, and SAIN via dependencies) previously failed with `Archive error: invalid Zip archive: Could not find EOCD`.
+- **AI pack prompt search guidance**: updated the generated EN/RU prompt in **AI Pack** to filter Forge API searches by `filter[spt_version]` (and `filter[fika_compatibility]=true` when enabled), added clear web-browsing instructions for chat models (`https://sp-mod.com/mod/{id}/{slug}`), and removed a stray `fika=` line in the Russian prompt.
+- **Partial pack install error reporting**: importing a pack now reports up to three failed items (plus a remaining count) instead of stopping the toast message at the first error, so a single broken upstream download link (such as an HTTP 404) no longer hides why other mods failed.
+
+### Changed
+- **Updated User-Agent headers**: bumped Forge API and updater headers to `stash-mod-manager/0.4.1`.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added
