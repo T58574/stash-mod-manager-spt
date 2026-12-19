@@ -350,11 +350,20 @@ export interface ImportModlistItem {
   entry: ExportedModEntry;
   status: string;
   installedModId: string | null;
+  reason: string | null;
+  fikaCompat: string | null;
+  sptCompat: string | null;
+  contentLength: number | null;
+  error: string | null;
 }
 
 export interface ImportModlistPlan {
+  packName: string | null;
   sptVersion: string | null;
+  fikaRequested: boolean | null;
   items: ImportModlistItem[];
+  dependencies: ForgeDependencyItem[];
+  totalDownloadBytes: number;
   running: RunningProcesses;
 }
 
@@ -504,6 +513,8 @@ export const api = {
   exportModlist: (destPath: string) => invoke<number>("export_modlist", { destPath }),
   previewImportModlist: (srcPath: string) =>
     invoke<ImportModlistPlan>("preview_import_modlist", { srcPath }),
+  previewImportModlistJson: (rawJson: string) =>
+    invoke<ImportModlistPlan>("preview_import_modlist_json", { rawJson }),
   searchForgeAddons: (params: {
     query?: string;
     modId?: number;

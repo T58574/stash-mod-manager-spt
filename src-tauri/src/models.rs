@@ -470,13 +470,22 @@ pub struct ImportModlistItem {
     pub entry: ExportedModEntry,
     pub status: String,
     pub installed_mod_id: Option<String>,
+    pub reason: Option<String>,
+    pub fika_compat: Option<String>,
+    pub spt_compat: Option<String>,
+    pub content_length: Option<u64>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportModlistPlan {
+    pub pack_name: Option<String>,
     pub spt_version: Option<String>,
+    pub fika_requested: Option<bool>,
     pub items: Vec<ImportModlistItem>,
+    pub dependencies: Vec<ForgeDependencyItem>,
+    pub total_download_bytes: u64,
     pub running: RunningProcesses,
 }
 

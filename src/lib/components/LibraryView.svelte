@@ -12,6 +12,7 @@
     Upload,
     Bookmark,
     Pencil,
+    PackagePlus,
     X,
   } from "@lucide/svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
@@ -50,6 +51,7 @@
     onDeleteProfile,
     onExportModlist,
     onImportModlist,
+    onOpenAiPack,
   }: {
     dict: Dict;
     lang: string;
@@ -73,6 +75,7 @@
     onDeleteProfile: (profileId: number) => Promise<void>;
     onExportModlist: () => void;
     onImportModlist: () => void;
+    onOpenAiPack: () => void;
   } = $props();
 
   let search = $state("");
@@ -146,6 +149,10 @@
   <header class="page-head">
     <h1>{dict.library.title}</h1>
     <div class="head-actions">
+      <button class="btn btn-secondary btn-sm" onclick={onOpenAiPack} title={dict.library.aiPackTitle}>
+        <PackagePlus size={14} />
+        <span>{dict.library.aiPackBtn}</span>
+      </button>
       <button class="btn btn-secondary btn-sm" onclick={onImportModlist} title={dict.library.importList}>
         <Upload size={14} />
         <span>{dict.library.importList}</span>

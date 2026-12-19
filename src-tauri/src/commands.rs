@@ -22,9 +22,10 @@ use crate::models::{
     ProfileSwitchResult, RelinkModResult, RunningProcesses, SptInspection, ToggleResult,
     UninstallResult, UpdatesResponse,
 };
+use crate::modpack::parse_import_payload;
 use crate::spt::{
-    check_running_processes, detect_spt_roots, inspect_spt_root, launch_spt_launcher,
-    launch_spt_server,
+    check_running_processes, check_spt_compat, detect_spt_roots, inspect_spt_root,
+    launch_spt_launcher, launch_spt_server,
 };
 
 pub struct AppState {
@@ -800,51 +801,337 @@ pub fn export_modlist(state: State<'_, AppState>, dest_path: String) -> AppResul
     Ok(count)
 }
 
+fn flatten_missing_deps(
+    items: &[ForgeDependencyItem],
+    seen: &mut HashSet<i64>,
+    pack_mod_ids: &HashSet<i64>,
+    out: &mut Vec<ForgeDependencyItem>,
+) {
+    for d in items {
+        flatten_missing_deps(&d.dependencies, seen, pack_mod_ids, out);
+        if !d.already_installed
+            && !d.conflict
+            && !pack_mod_ids.contains(&d.id)
+            && seen.insert(d.id)
+        {
+            out.push(d.clone());
+        }
+    }
+}
+
+async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<ImportModlistPlan> {
+    let parsed = parse_import_payload(raw_json)?;
+    let installed = state.db.list_mods()?;
+    let spt_root = state.db.load_settings()?.spt_root;
+    let current_spt = spt_root
+        .as_deref()
+        .and_then(|r| resolve_effective_spt_version(&state.db, Some(Path::new(r))))
+        .or_else(|| parsed.spt_version.clone());
+
+    let pack_mod_ids: HashSet<i64> = parsed
+        .entries
+        .iter()
+        .filter(|e| e.item_kind == "mod")
+        .filter_map(|e| e.forge_id)
+        .collect();
+
+    let mut items = Vec::with_capacity(parsed.entries.len());
+    let mut deps_seen = HashSet::new();
+    let mut dependencies = Vec::new();
+    let mut total_download_bytes: u64 = 0;
+
+    for raw in parsed.entries {
+        let match_installed = installed.iter().find(|m| {
+            m.item_kind == raw.item_kind
+                && raw.forge_id.is_some()
+                && m.forge_id == raw.forge_id
+        });
+        if let Some(m) = match_installed {
+            items.push(ImportModlistItem {
+                entry: ExportedModEntry {
+                    item_kind: raw.item_kind,
+                    forge_id: raw.forge_id,
+                    guid: m.guid.clone().or(raw.guid),
+                    name: m.name.clone(),
+                    version: m.version.clone(),
+                    version_id: m.version_id,
+                    enabled: m.enabled,
+                    source: m.source.clone(),
+                },
+                status: "installed".to_string(),
+                installed_mod_id: Some(m.id.clone()),
+                reason: raw.reason,
+                fika_compat: m.fika_compat.clone(),
+                spt_compat: Some(m.spt_compat.clone()),
+                content_length: None,
+                error: None,
+            });
+            continue;
+        }
+
+        let Some(fid) = raw.forge_id else {
+            items.push(ImportModlistItem {
+                entry: ExportedModEntry {
+                    item_kind: raw.item_kind,
+                    forge_id: None,
+                    guid: raw.guid,
+                    name: raw.name,
+                    version: raw.version,
+                    version_id: None,
+                    enabled: raw.enabled,
+                    source: raw.source,
+                },
+                status: "local".to_string(),
+                installed_mod_id: None,
+                reason: raw.reason,
+                fika_compat: None,
+                spt_compat: None,
+                content_length: None,
+                error: None,
+            });
+            continue;
+        };
+
+        if raw.item_kind == "addon" {
+            match state.forge.get_addon_detail(&state.db, fid, false).await {
+                Ok(detail) => {
+                    let chosen = if !parsed.is_pack {
+                        raw.version_id
+                            .and_then(|vid| detail.versions.iter().find(|v| v.id == vid))
+                            .or_else(|| detail.versions.first())
+                    } else {
+                        detail.versions.first()
+                    };
+                    if let Some(v) = chosen {
+                        total_download_bytes =
+                            total_download_bytes.saturating_add(v.content_length.unwrap_or(0));
+                        items.push(ImportModlistItem {
+                            entry: ExportedModEntry {
+                                item_kind: "addon".to_string(),
+                                forge_id: Some(fid),
+                                guid: None,
+                                name: detail.summary.name,
+                                version: v.version.clone(),
+                                version_id: Some(v.id),
+                                enabled: true,
+                                source: "forge".to_string(),
+                            },
+                            status: "available".to_string(),
+                            installed_mod_id: None,
+                            reason: raw.reason,
+                            fika_compat: None,
+                            spt_compat: Some("unknown".to_string()),
+                            content_length: v.content_length,
+                            error: None,
+                        });
+                    } else {
+                        items.push(ImportModlistItem {
+                            entry: ExportedModEntry {
+                                item_kind: "addon".to_string(),
+                                forge_id: Some(fid),
+                                guid: None,
+                                name: detail.summary.name,
+                                version: String::new(),
+                                version_id: None,
+                                enabled: true,
+                                source: "forge".to_string(),
+                            },
+                            status: "incompatible".to_string(),
+                            installed_mod_id: None,
+                            reason: raw.reason,
+                            fika_compat: None,
+                            spt_compat: Some("unknown".to_string()),
+                            content_length: None,
+                            error: Some("No published addon version found.".to_string()),
+                        });
+                    }
+                }
+                Err(err) => {
+                    items.push(ImportModlistItem {
+                        entry: ExportedModEntry {
+                            item_kind: "addon".to_string(),
+                            forge_id: Some(fid),
+                            guid: raw.guid,
+                            name: raw.name,
+                            version: raw.version,
+                            version_id: None,
+                            enabled: true,
+                            source: "forge".to_string(),
+                        },
+                        status: "not_found".to_string(),
+                        installed_mod_id: None,
+                        reason: raw.reason,
+                        fika_compat: None,
+                        spt_compat: None,
+                        content_length: None,
+                        error: Some(err.to_string()),
+                    });
+                }
+            }
+            continue;
+        }
+
+        // Standard Forge mod: always verify live and match SPT SemVer strictly.
+        match state.forge.get_mod_detail(&state.db, fid, false).await {
+            Ok(detail) => {
+                let compat_ver = if current_spt.is_some() {
+                    let pinned = if !parsed.is_pack {
+                        raw.version_id.and_then(|vid| {
+                            detail.versions.iter().find(|v| {
+                                v.id == vid
+                                    && check_spt_compat(
+                                        v.spt_version_constraint.as_deref(),
+                                        current_spt.as_deref(),
+                                    ) == "compatible"
+                            })
+                        })
+                    } else {
+                        None
+                    };
+                    pinned.or_else(|| {
+                        detail.versions.iter().find(|v| {
+                            check_spt_compat(
+                                v.spt_version_constraint.as_deref(),
+                                current_spt.as_deref(),
+                            ) == "compatible"
+                        })
+                    })
+                } else {
+                    detail.versions.first()
+                };
+
+                if let Some(v) = compat_ver {
+                    let compat = check_spt_compat(
+                        v.spt_version_constraint.as_deref(),
+                        current_spt.as_deref(),
+                    );
+                    total_download_bytes =
+                        total_download_bytes.saturating_add(v.content_length.unwrap_or(0));
+
+                    if let Some(sv) = current_spt.as_deref() {
+                        if let Ok(raw_deps) = state
+                            .forge
+                            .resolve_dependencies(&state.db, &fid.to_string(), &v.version, sv)
+                            .await
+                        {
+                            flatten_missing_deps(
+                                &raw_deps,
+                                &mut deps_seen,
+                                &pack_mod_ids,
+                                &mut dependencies,
+                            );
+                        }
+                    }
+
+                    items.push(ImportModlistItem {
+                        entry: ExportedModEntry {
+                            item_kind: "mod".to_string(),
+                            forge_id: Some(fid),
+                            guid: detail.summary.guid,
+                            name: detail.summary.name,
+                            version: v.version.clone(),
+                            version_id: Some(v.id),
+                            enabled: true,
+                            source: "forge".to_string(),
+                        },
+                        status: "available".to_string(),
+                        installed_mod_id: None,
+                        reason: raw.reason,
+                        fika_compat: v.fika_compatibility.clone(),
+                        spt_compat: Some(compat.to_string()),
+                        content_length: v.content_length,
+                        error: None,
+                    });
+                } else {
+                    let fallback = detail.versions.first();
+                    items.push(ImportModlistItem {
+                        entry: ExportedModEntry {
+                            item_kind: "mod".to_string(),
+                            forge_id: Some(fid),
+                            guid: detail.summary.guid,
+                            name: detail.summary.name,
+                            version: fallback.map(|v| v.version.clone()).unwrap_or_default(),
+                            version_id: None,
+                            enabled: true,
+                            source: "forge".to_string(),
+                        },
+                        status: "incompatible".to_string(),
+                        installed_mod_id: None,
+                        reason: raw.reason,
+                        fika_compat: fallback.and_then(|v| v.fika_compatibility.clone()),
+                        spt_compat: Some("incompatible".to_string()),
+                        content_length: None,
+                        error: Some(format!(
+                            "No version matches SPT {}",
+                            current_spt.as_deref().unwrap_or("unknown")
+                        )),
+                    });
+                }
+            }
+            Err(err) => {
+                items.push(ImportModlistItem {
+                    entry: ExportedModEntry {
+                        item_kind: "mod".to_string(),
+                        forge_id: Some(fid),
+                        guid: raw.guid,
+                        name: raw.name,
+                        version: raw.version,
+                        version_id: None,
+                        enabled: true,
+                        source: "forge".to_string(),
+                    },
+                    status: "not_found".to_string(),
+                    installed_mod_id: None,
+                    reason: raw.reason,
+                    fika_compat: None,
+                    spt_compat: None,
+                    content_length: None,
+                    error: Some(err.to_string()),
+                });
+            }
+        }
+    }
+
+    for dep in &dependencies {
+        if let Some(dv) = &dep.latest_compatible_version {
+            total_download_bytes =
+                total_download_bytes.saturating_add(dv.content_length.unwrap_or(0));
+        }
+    }
+
+    Ok(ImportModlistPlan {
+        pack_name: parsed.pack_name,
+        spt_version: current_spt,
+        fika_requested: parsed.fika_requested,
+        items,
+        dependencies,
+        total_download_bytes,
+        running: check_running_processes(),
+    })
+}
+
 #[tauri::command]
-pub fn preview_import_modlist(
+pub async fn preview_import_modlist(
     state: State<'_, AppState>,
     src_path: String,
 ) -> AppResult<ImportModlistPlan> {
-    let raw = std::fs::read_to_string(&src_path)?;
-    let parsed: ModlistExport = serde_json::from_str(&raw)?;
-    if parsed.schema != "stash-mod-manager/modlist@1"
-        && parsed.schema != "spt-mod-manager/modlist@1"
-    {
+    let meta = std::fs::metadata(&src_path)?;
+    if meta.len() > 256 * 1024 {
         return Err(AppError::coded(
             "INVALID_MODLIST",
-            "Unsupported mod list schema.",
+            "Mod list JSON exceeds the 256 KB safety limit.",
         ));
     }
-    let installed = state.db.list_mods()?;
-    let items: Vec<ImportModlistItem> = parsed
-        .mods
-        .into_iter()
-        .map(|entry| {
-            let match_installed = installed.iter().find(|m| {
-                m.item_kind == entry.item_kind
-                    && entry.forge_id.is_some()
-                    && m.forge_id == entry.forge_id
-            });
-            let (status, installed_mod_id) = if let Some(m) = match_installed {
-                ("installed".to_string(), Some(m.id.clone()))
-            } else if entry.forge_id.is_some() {
-                ("available".to_string(), None)
-            } else {
-                ("local".to_string(), None)
-            };
-            ImportModlistItem {
-                entry,
-                status,
-                installed_mod_id,
-            }
-        })
-        .collect();
+    let raw = std::fs::read_to_string(&src_path)?;
+    resolve_import_plan(&state, &raw).await
+}
 
-    Ok(ImportModlistPlan {
-        spt_version: parsed.spt_version,
-        items,
-        running: check_running_processes(),
-    })
+#[tauri::command]
+pub async fn preview_import_modlist_json(
+    state: State<'_, AppState>,
+    raw_json: String,
+) -> AppResult<ImportModlistPlan> {
+    resolve_import_plan(&state, &raw_json).await
 }
 
 #[tauri::command]

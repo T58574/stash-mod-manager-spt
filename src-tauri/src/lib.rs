@@ -6,6 +6,7 @@ mod forge;
 mod installer;
 mod logs;
 mod models;
+mod modpack;
 mod spt;
 mod updater;
 
@@ -144,6 +145,7 @@ pub fn run() {
             commands::apply_profile,
             commands::export_modlist,
             commands::preview_import_modlist,
+            commands::preview_import_modlist_json,
             commands::search_forge_addons,
             commands::get_forge_addon_detail,
             commands::get_forge_addon_file_tree,

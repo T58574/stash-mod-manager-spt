@@ -30,8 +30,10 @@
   import LogsView from "./lib/components/LogsView.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import InstallModal, { type InstallModalPayload } from "./lib/components/InstallModal.svelte";
+  import AiPackModal from "./lib/components/AiPackModal.svelte";
   import Lightbox from "./lib/components/Lightbox.svelte";
   import ToastHost, { type ToastItem } from "./lib/components/ToastHost.svelte";
+  import { formatBytes } from "./lib/utils/format";
 
   let settings = $state<AppSettings | null>(null);
   let inspection = $state<SptInspection | null>(null);
@@ -45,7 +47,12 @@
   let running = $state<RunningProcesses>({ server: false, launcher: false, game: false });
 
   let importPlan = $state<ImportModlistPlan | null>(null);
+  let importSelected = $state<Record<string, boolean>>({});
+  let importSaveProfile = $state(false);
+  let importProfileName = $state("");
   let importBusy = $state(false);
+  let showAiPack = $state(false);
+  let aiPackBusy = $state(false);
   let appUpdate = $state<AppUpdateInfo | null>(null);
 
   let updatesData = $state<UpdatesResponse | null>(null);
@@ -134,8 +141,13 @@
         } else if (event.payload.type === "drop") {
           draggingZip = false;
           const zip = event.payload.paths.find((p) => p.toLowerCase().endsWith(".zip"));
-          if (zip && settings?.onboardingDone) {
-            handleLocalZipPath(zip);
+          const json = event.payload.paths.find((p) => p.toLowerCase().endsWith(".json"));
+          if (settings?.onboardingDone) {
+            if (zip) {
+              handleLocalZipPath(zip);
+            } else if (json) {
+              handleImportModlistPath(json);
+            }
           }
         }
       })
@@ -435,48 +447,96 @@
     }
   }
 
+  function openImportPlan(plan: ImportModlistPlan) {
+    const sel: Record<string, boolean> = {};
+    for (const item of plan.items) {
+      const key = `${item.entry.itemKind}-${item.entry.forgeId ?? item.entry.name}`;
+      sel[key] = item.status === "available" && item.entry.forgeId !== null;
+    }
+    importSelected = sel;
+    importProfileName = plan.packName ?? "";
+    importSaveProfile = Boolean(plan.packName);
+    importPlan = plan;
+  }
+
+  async function handleImportModlistPath(src: string) {
+    try {
+      const plan = await api.previewImportModlist(src);
+      openImportPlan(plan);
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    }
+  }
+
   async function handleImportModlist() {
     const src = await openDialog({
       multiple: false,
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
     if (typeof src !== "string" || !src) return;
+    await handleImportModlistPath(src);
+  }
+
+  async function handleValidateAiPack(raw: string) {
+    aiPackBusy = true;
     try {
-      importPlan = await api.previewImportModlist(src);
+      const plan = await api.previewImportModlistJson(raw);
+      showAiPack = false;
+      openImportPlan(plan);
     } catch (e) {
       notify("error", translateError(lang, e));
+    } finally {
+      aiPackBusy = false;
     }
   }
 
   async function handleConfirmImport() {
     if (!importPlan) return;
-    const toInstall = importPlan.items.filter(
-      (i) => i.status === "available" && i.entry.forgeId !== null
-    );
+    const toInstall = importPlan.items.filter((i) => {
+      const key = `${i.entry.itemKind}-${i.entry.forgeId ?? i.entry.name}`;
+      return i.status === "available" && i.entry.forgeId !== null && importSelected[key];
+    });
+    const wantedProfileName = importSaveProfile ? importProfileName.trim() : "";
     importBusy = true;
+    let okCount = 0;
+    let firstErr: string | null = null;
     try {
       for (const item of toInstall) {
-        if (item.entry.itemKind === "addon") {
-          await api.installForgeAddon(
-            item.entry.forgeId!,
-            item.entry.versionId ?? undefined,
-            true
-          );
-        } else {
-          await api.installForgeMod(
-            item.entry.forgeId!,
-            item.entry.versionId ?? undefined,
-            true,
-            true
-          );
+        try {
+          if (item.entry.itemKind === "addon") {
+            await api.installForgeAddon(
+              item.entry.forgeId!,
+              item.entry.versionId ?? undefined,
+              true
+            );
+          } else {
+            await api.installForgeMod(
+              item.entry.forgeId!,
+              item.entry.versionId ?? undefined,
+              true,
+              true
+            );
+          }
+          okCount += 1;
+        } catch (e) {
+          if (!firstErr) firstErr = `${item.entry.name}: ${translateError(lang, e)}`;
+        }
+      }
+      if (wantedProfileName && okCount > 0) {
+        try {
+          await api.saveProfile(wantedProfileName);
+        } catch (e) {
+          if (!firstErr) firstErr = translateError(lang, e);
         }
       }
       importPlan = null;
       await refreshLibrary();
       updatesData = null;
-      notify("success", `${dict.library.importDone}: ${toInstall.length}`);
-    } catch (e) {
-      notify("error", translateError(lang, e));
+      if (firstErr) {
+        notify("warn", `${dict.library.importPartialWarn} (${okCount}/${toInstall.length}). ${firstErr}`);
+      } else {
+        notify("success", `${dict.library.importDone}: ${okCount}`);
+      }
     } finally {
       importBusy = false;
     }
@@ -570,6 +630,7 @@
           onDeleteProfile={handleDeleteProfile}
           onExportModlist={handleExportModlist}
           onImportModlist={handleImportModlist}
+          onOpenAiPack={() => (showAiPack = true)}
         />
       {:else if activePage === "discover"}
         {#if detailAddonId !== null}
@@ -679,13 +740,37 @@
   />
 {/if}
 
+{#if showAiPack}
+  <AiPackModal
+    {dict}
+    {lang}
+    sptVersion={effectiveVersion}
+    defaultFikaOnly={settings?.fikaOnly ?? false}
+    installedMods={installedMods}
+    busy={aiPackBusy}
+    onClose={() => !aiPackBusy && (showAiPack = false)}
+    onValidateJson={handleValidateAiPack}
+    onPickFile={() => {
+      showAiPack = false;
+      handleImportModlist();
+    }}
+  />
+{/if}
+
 {#if importPlan}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="modal-backdrop" onclick={() => !importBusy && (importPlan = null)}>
-    <div class="modal-panel" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+    <div class="modal-panel imp-modal" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()}>
       <div class="imp-head">
-        <h2>{dict.library.importTitle}</h2>
+        <div>
+          <h2>{importPlan.packName || dict.library.importTitle}</h2>
+          {#if importPlan.totalDownloadBytes > 0}
+            <span class="imp-muted tabular">
+              {dict.library.importEstSize}: {formatBytes(importPlan.totalDownloadBytes)}
+            </span>
+          {/if}
+        </div>
         <button class="btn btn-ghost btn-icon" disabled={importBusy} onclick={() => (importPlan = null)} aria-label="Close">
           <X size={16} />
         </button>
@@ -695,33 +780,92 @@
           <p class="imp-muted">{dict.library.importEmpty}</p>
         {:else}
           {#each importPlan.items as item (`${item.entry.itemKind}-${item.entry.forgeId ?? item.entry.name}`)}
+            {@const key = `${item.entry.itemKind}-${item.entry.forgeId ?? item.entry.name}`}
             <div class="imp-row">
-              <div class="imp-info">
-                <strong>{item.entry.name}</strong>
-                <span class="imp-muted tabular">v{item.entry.version}</span>
+              <div class="imp-left">
+                {#if item.status === "available" && item.entry.forgeId !== null}
+                  <input type="checkbox" bind:checked={importSelected[key]} disabled={importBusy} />
+                {/if}
+                <div class="imp-info">
+                  <div class="imp-title-line">
+                    <strong>{item.entry.name}</strong>
+                    {#if item.entry.version}
+                      <span class="imp-muted tabular">v{item.entry.version}</span>
+                    {/if}
+                    {#if item.entry.itemKind === "addon"}
+                      <span class="tag">{dict.library.addonBadge}</span>
+                    {/if}
+                  </div>
+                  {#if item.reason}
+                    <span class="imp-reason">{item.reason}</span>
+                  {/if}
+                  {#if item.error}
+                    <span class="imp-err">{item.error}</span>
+                  {/if}
+                </div>
               </div>
-              {#if item.status === "installed"}
-                <span class="tag tag-live">{dict.library.importInstalled}</span>
-              {:else if item.status === "available"}
-                <span class="tag tag-accent">{dict.library.importAvailable}</span>
-              {:else}
-                <span class="tag">{dict.library.importLocalOnly}</span>
-              {/if}
+              <div class="imp-tags">
+                {#if importPlan.fikaRequested && item.status === "available" && item.entry.itemKind === "mod" && item.fikaCompat !== "compatible"}
+                  <span class="tag tag-warn">{dict.library.importFikaMismatch}</span>
+                {/if}
+                {#if item.status === "installed"}
+                  <span class="tag tag-live">{dict.library.importInstalled}</span>
+                {:else if item.status === "available"}
+                  <span class="tag tag-accent">{dict.library.importAvailable}</span>
+                {:else if item.status === "incompatible"}
+                  <span class="tag tag-fault">{dict.library.importIncompatible}</span>
+                {:else if item.status === "not_found"}
+                  <span class="tag tag-fault">{dict.library.importNotFound}</span>
+                {:else}
+                  <span class="tag">{dict.library.importLocalOnly}</span>
+                {/if}
+              </div>
             </div>
           {/each}
         {/if}
+
+        {#if importPlan.dependencies.length > 0}
+          <div class="imp-deps">
+            <span class="imp-muted">{dict.library.importDepsLabel}:</span>
+            <div class="imp-dep-list">
+              {#each importPlan.dependencies as dep (dep.id)}
+                <span class="tag">
+                  {dep.name}
+                  {#if dep.latestCompatibleVersion}
+                    v{dep.latestCompatibleVersion.version}
+                  {/if}
+                </span>
+              {/each}
+            </div>
+          </div>
+        {/if}
       </div>
       <div class="imp-foot">
-        <button class="btn btn-secondary" disabled={importBusy} onclick={() => (importPlan = null)}>
-          {dict.library.cancel}
-        </button>
-        <button
-          class="btn btn-primary"
-          disabled={importBusy || !importPlan.items.some((i) => i.status === "available")}
-          onclick={handleConfirmImport}
-        >
-          {importBusy ? dict.installModal.installing : dict.library.importInstallMissing}
-        </button>
+        <label class="imp-prof-toggle">
+          <input type="checkbox" bind:checked={importSaveProfile} disabled={importBusy} />
+          <span>{dict.library.importSaveProfile}</span>
+        </label>
+        {#if importSaveProfile}
+          <input
+            class="field imp-prof-input"
+            type="text"
+            bind:value={importProfileName}
+            placeholder={dict.library.profileNamePlaceholder}
+            disabled={importBusy}
+          />
+        {/if}
+        <div class="imp-foot-btns">
+          <button class="btn btn-secondary" disabled={importBusy} onclick={() => (importPlan = null)}>
+            {dict.library.cancel}
+          </button>
+          <button
+            class="btn btn-primary"
+            disabled={importBusy || !importPlan.items.some((i) => i.status === "available" && importSelected[`${i.entry.itemKind}-${i.entry.forgeId ?? i.entry.name}`])}
+            onclick={handleConfirmImport}
+          >
+            {importBusy ? dict.installModal.installing : dict.library.importInstallMissing}
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -815,22 +959,77 @@
     max-height: 55vh;
   }
 
+  .imp-modal {
+    width: min(680px, 94vw);
+  }
+
   .imp-row {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 10px;
-    padding: 8px 10px;
+    padding: 9px 10px;
     background: var(--surface-bench);
     border-radius: var(--radius-sm);
     font-size: 13px;
   }
 
-  .imp-info {
+  .imp-left {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     min-width: 0;
+  }
+
+  .imp-left input[type="checkbox"] {
+    margin-top: 3px;
+  }
+
+  .imp-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .imp-title-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .imp-reason {
+    color: var(--ink-secondary);
+    font-size: 12px;
+  }
+
+  .imp-err {
+    color: var(--status-fault);
+    font-size: 12px;
+  }
+
+  .imp-tags {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .imp-deps {
+    margin-top: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .imp-dep-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .imp-muted {
@@ -840,10 +1039,33 @@
 
   .imp-foot {
     display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
     padding: 12px 20px;
     border-top: 1px solid var(--border-subtle);
     background: var(--surface-bench);
+  }
+
+  .imp-prof-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .imp-prof-input {
+    min-width: 180px;
+    flex: 1;
+  }
+
+  .imp-foot-btns {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
   }
 </style>
