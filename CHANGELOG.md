@@ -3,6 +3,15 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.4] - 2026-12-19
+
+### Added
+- **Scan & import existing mods**: added a **Scan folder** button in **Installed Mods** (header and empty state) that scans `BepInEx/patchers`, `BepInEx/plugins`, and `SPT_Runtime/user/mods` for previously installed, untracked folders and loose `.dll` files. Protected SPT core files and already-tracked files are automatically skipped. Selected items are indexed in place by SHA-256 as local mods without moving or deleting files on disk, enabling toggle, removal, profiles, and **Match on Forge**.
+
+### Changed
+- **Unknown version display**: locally imported mods with an unknown version now display as `v?` instead of `vunknown` until edited or matched on Forge.
+- **Updated User-Agent headers**: bumped Forge API and updater headers to `stash-mod-manager/0.4.4`.
+
 ## [0.4.3] - 2026-12-19
 
 ### Fixed

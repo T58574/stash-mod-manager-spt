@@ -179,7 +179,7 @@
           v{appUpdateVersion}
         </button>
       {:else}
-        <span class="ver tabular">v0.4.3</span>
+        <span class="ver tabular">v0.4.4</span>
       {/if}
     </div>
   </div>
