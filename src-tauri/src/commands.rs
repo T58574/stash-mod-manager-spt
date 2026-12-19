@@ -991,3 +991,32 @@ pub fn read_log_source(
     let root = require_spt_root(&state.db)?;
     read_log_tail(&root, &source_id, max_lines.unwrap_or(600))
 }
+
+#[tauri::command]
+pub async fn check_app_update() -> AppResult<crate::updater::AppUpdateInfo> {
+    crate::updater::check_for_app_update().await
+}
+
+#[tauri::command]
+pub async fn download_and_install_app_update(
+    app: AppHandle,
+    installer_name: String,
+    installer_url: String,
+    checksum_url: String,
+) -> AppResult<()> {
+    let dl_dir = std::env::temp_dir().join("stash-mod-manager-update");
+    let path = crate::updater::download_verified_installer(
+        &installer_name,
+        &installer_url,
+        &checksum_url,
+        &dl_dir,
+    )
+    .await?;
+    crate::updater::spawn_installer(&path)?;
+    // Close the manager shortly after launching NSIS so it can overwrite the running executable.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        app.exit(0);
+    });
+    Ok(())
+}

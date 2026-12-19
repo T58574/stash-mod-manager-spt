@@ -22,6 +22,7 @@
     conflictCount,
     sptVersion,
     hasSptRoot,
+    appUpdateVersion,
     running,
     onNavigate,
     onLanguageChange,
@@ -36,6 +37,7 @@
     conflictCount: number;
     sptVersion: string | null;
     hasSptRoot: boolean;
+    appUpdateVersion: string | null;
     running: RunningProcesses;
     onNavigate: (page: PageId) => void;
     onLanguageChange: (next: "en" | "ru") => void;
@@ -168,7 +170,17 @@
           RU
         </button>
       </div>
-      <span class="ver tabular">v0.2.2</span>
+      {#if appUpdateVersion}
+        <button
+          class="tag tag-accent tabular update-chip"
+          onclick={() => onNavigate("settings")}
+          title={dict.settings.appUpdateAvailable}
+        >
+          v{appUpdateVersion}
+        </button>
+      {:else}
+        <span class="ver tabular">v0.3.0</span>
+      {/if}
     </div>
   </div>
 </aside>
@@ -367,5 +379,10 @@
   .ver {
     font-size: 11.5px;
     color: var(--ink-muted);
+  }
+
+  .update-chip {
+    cursor: pointer;
+    height: 20px;
   }
 </style>

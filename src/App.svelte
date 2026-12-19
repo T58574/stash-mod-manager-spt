@@ -6,6 +6,7 @@
   import {
     api,
     type AppSettings,
+    type AppUpdateInfo,
     type ConflictEntry,
     type ForgeDependencyItem,
     type ImportModlistPlan,
@@ -45,6 +46,7 @@
 
   let importPlan = $state<ImportModlistPlan | null>(null);
   let importBusy = $state(false);
+  let appUpdate = $state<AppUpdateInfo | null>(null);
 
   let updatesData = $state<UpdatesResponse | null>(null);
   let updatesLoading = $state(false);
@@ -111,6 +113,8 @@
         inspection = await api.inspectSptPath(s.sptRoot);
       }
       await Promise.all([refreshLibrary(), refreshProcesses()]);
+      // Silent one-shot update check on startup; ignores offline errors cleanly.
+      api.checkAppUpdate().then((info) => (appUpdate = info)).catch(() => {});
     } catch (e) {
       notify("error", String(e));
     }
@@ -533,6 +537,7 @@
       conflictCount={activeConflictCount}
       sptVersion={effectiveVersion}
       hasSptRoot={Boolean(settings.sptRoot)}
+      appUpdateVersion={appUpdate?.updateAvailable ? appUpdate.latestVersion : null}
       {running}
       onNavigate={handleNavigate}
       onLanguageChange={switchLanguage}
@@ -631,8 +636,11 @@
       {:else}
         <SettingsView
           {dict}
+          {lang}
           {settings}
           {inspection}
+          {appUpdate}
+          onAppUpdateChange={(info) => (appUpdate = info)}
           onSaveSettings={saveSettings}
           onNotify={notify}
         />

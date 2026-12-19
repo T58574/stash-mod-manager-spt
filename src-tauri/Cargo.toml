@@ -1,6 +1,6 @@
 [package]
 name = "stash-mod-manager"
-version = "0.2.2"
+version = "0.3.0"
 description = "Fast, lightweight desktop mod manager for Single Player Tarkov (SPT 4.x)"
 authors = ["T58574"]
 license = "MIT"

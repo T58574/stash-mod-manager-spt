@@ -427,6 +427,19 @@ export interface RelinkModResult {
   missingDependencies: ForgeDependencyItem[];
 }
 
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string | null;
+  installerName: string | null;
+  installerUrl: string | null;
+  installerSize: number | null;
+  checksumUrl: string | null;
+}
+
 export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>("save_settings", { settings }),
@@ -516,4 +529,15 @@ export const api = {
   listLogSources: () => invoke<LogSourceInfo[]>("list_log_sources"),
   readLogSource: (sourceId: string, maxLines = 600) =>
     invoke<LogContentResponse>("read_log_source", { sourceId, maxLines }),
+  checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
+  downloadAndInstallAppUpdate: (
+    installerName: string,
+    installerUrl: string,
+    checksumUrl: string
+  ) =>
+    invoke<void>("download_and_install_app_update", {
+      installerName,
+      installerUrl,
+      checksumUrl,
+    }),
 };

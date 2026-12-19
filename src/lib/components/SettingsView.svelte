@@ -1,27 +1,36 @@
 <script lang="ts">
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { openPath, openUrl } from "@tauri-apps/plugin-opener";
-  import { FolderOpen, RefreshCw, Trash2, ExternalLink } from "@lucide/svelte";
+  import { FolderOpen, RefreshCw, Trash2, ExternalLink, Download } from "@lucide/svelte";
   import {
     api,
     type AppPaths,
     type AppSettings,
+    type AppUpdateInfo,
     type CacheStats,
     type SptInspection,
   } from "../api/backend";
   import type { Dict } from "../i18n/en";
+  import { translateError } from "../i18n";
   import { formatBytes } from "../utils/format";
+  import { renderSafeMarkdown } from "../utils/markdown";
 
   let {
     dict,
+    lang,
     settings,
     inspection,
+    appUpdate,
+    onAppUpdateChange,
     onSaveSettings,
     onNotify,
   }: {
     dict: Dict;
+    lang: string;
     settings: AppSettings;
     inspection: SptInspection | null;
+    appUpdate: AppUpdateInfo | null;
+    onAppUpdateChange: (info: AppUpdateInfo) => void;
     onSaveSettings: (next: AppSettings) => Promise<void>;
     onNotify: (kind: "success" | "error" | "info", text: string) => void;
   } = $props();
@@ -29,6 +38,8 @@
   let versionOverride = $state("");
   let cacheStats = $state<CacheStats | null>(null);
   let appPaths = $state<AppPaths | null>(null);
+  let checkingApp = $state(false);
+  let installingApp = $state(false);
   let loaded = $state(false);
 
   $effect(() => {
@@ -81,6 +92,36 @@
   async function clearCache(clearBackups: boolean) {
     cacheStats = await api.clearCache(clearBackups);
     onNotify("success", dict.settings.clearedToast);
+  }
+
+  async function checkAppUpdate() {
+    checkingApp = true;
+    try {
+      const info = await api.checkAppUpdate();
+      onAppUpdateChange(info);
+      if (!info.updateAvailable) {
+        onNotify("info", `${dict.settings.appUpdateUpToDate} (v${info.currentVersion})`);
+      }
+    } catch (e) {
+      onNotify("error", translateError(lang, e));
+    } finally {
+      checkingApp = false;
+    }
+  }
+
+  async function installAppUpdate() {
+    if (!appUpdate?.installerName || !appUpdate.installerUrl || !appUpdate.checksumUrl) return;
+    installingApp = true;
+    try {
+      await api.downloadAndInstallAppUpdate(
+        appUpdate.installerName,
+        appUpdate.installerUrl,
+        appUpdate.checksumUrl
+      );
+    } catch (e) {
+      installingApp = false;
+      onNotify("error", translateError(lang, e));
+    }
   }
 
   async function openFolder(path: string | null | undefined) {
@@ -254,6 +295,51 @@
     </section>
 
     <section class="panel">
+      <h2>{dict.settings.appUpdateSection}</h2>
+      <p class="hint">{dict.settings.appUpdateChecksumHint}</p>
+
+      {#if appUpdate?.updateAvailable}
+        <div class="upd-box">
+          <div class="upd-head">
+            <strong class="tabular">
+              {dict.settings.appUpdateAvailable}: v{appUpdate.latestVersion}
+            </strong>
+            {#if appUpdate.installerSize}
+              <span class="label tabular">{formatBytes(appUpdate.installerSize)}</span>
+            {/if}
+          </div>
+          {#if appUpdate.releaseNotes}
+            <div class="rich-doc upd-notes">{@html renderSafeMarkdown(appUpdate.releaseNotes)}</div>
+          {/if}
+          <div class="btn-row wrap">
+            {#if appUpdate.installerUrl && appUpdate.checksumUrl && appUpdate.installerName}
+              <button class="btn btn-primary btn-sm" disabled={installingApp} onclick={installAppUpdate}>
+                <Download size={14} />
+                <span>{installingApp ? dict.settings.appUpdateInstalling : dict.settings.appUpdateInstall}</span>
+              </button>
+            {/if}
+            <button
+              class="btn btn-secondary btn-sm"
+              onclick={() => openUrl(appUpdate!.releaseUrl).catch(() => {})}
+            >
+              <ExternalLink size={14} />
+              <span>{dict.settings.appUpdateOpenRelease}</span>
+            </button>
+          </div>
+        </div>
+      {:else if appUpdate}
+        <span class="tag tag-live tabular">{dict.settings.appUpdateUpToDate} (v{appUpdate.currentVersion})</span>
+      {/if}
+
+      <div class="btn-row">
+        <button class="btn btn-secondary btn-sm" disabled={checkingApp || installingApp} onclick={checkAppUpdate}>
+          <RefreshCw size={14} />
+          <span>{checkingApp ? dict.settings.appUpdateChecking : dict.settings.appUpdateCheck}</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="panel">
       <h2>{dict.settings.aboutSection}</h2>
       <p class="about-copy">{dict.settings.aboutText}</p>
       <div class="btn-row">
@@ -409,5 +495,30 @@
     margin: 0;
     font-size: 13px;
     color: var(--ink-secondary);
+  }
+
+  .upd-box {
+    background: var(--surface-bench);
+    border: 1px solid rgba(214, 158, 74, 0.35);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .upd-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .upd-notes {
+    max-height: 200px;
+    overflow-y: auto;
+    font-size: 12.5px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
   }
 </style>

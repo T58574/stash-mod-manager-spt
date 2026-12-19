@@ -22,7 +22,6 @@ Every release tag (`vX.Y.Z`) must clearly state what was added, changed, and fix
    git tag -a vX.Y.Z -m "vX.Y.Z" -m "- Added: ..." -m "- Fixed: ..."
    git push origin main --tags
    ```
-5. Publish a GitHub Release using the exact `CHANGELOG.md` section for `X.Y.Z`:
-   ```bash
-   gh release create vX.Y.Z --title "Stash Mod Manager vX.Y.Z" --notes-file <section.md>
-   ```
+5. GitHub Actions (`.github/workflows/release.yml`) automatically verifies version parity, runs tests, builds `Stash-Mod-Manager_<X.Y.Z>_x64-setup.exe`, generates `SHA256SUMS.txt`, submits the installer to VirusTotal (when `VIRUSTOTAL_API_KEY` repo secret is configured), and publishes the GitHub Release with verification stats.
+
+> Tip: Add a free VirusTotal API key as the `VIRUSTOTAL_API_KEY` repository secret (Settings -> Secrets and variables -> Actions) to enable automatic malware scan summaries on every release tag.

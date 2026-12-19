@@ -3,6 +3,17 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-19
+
+### Added
+- **Self-updater via NSIS installer**: checks GitHub Releases on startup (quietly) and on demand in Settings, renders release notes, downloads the `*-setup.exe` installer from this repository's HTTPS releases, strictly verifies its SHA-256 against `SHA256SUMS.txt` before executing, and launches the installer.
+- **Sidebar update indicator**: displays a clickable version badge in the sidebar footer when a newer release is available.
+- **Automated release workflow**: added `.github/workflows/release.yml` to verify tag/config version parity, run frontend and Rust tests, build the Windows NSIS installer (`Stash-Mod-Manager_<ver>_x64-setup.exe`), generate `SHA256SUMS.txt`, upload to VirusTotal v3 (when `VIRUSTOTAL_API_KEY` repo secret is set), and publish the GitHub Release with verification stats.
+- **Forge release assets & listing**: added cover art (`docs/assets/forge-cover.png`) and ready-to-publish English submission text (`docs/FORGE_LISTING.md`).
+
+### Security
+- Self-updater fails closed on missing or mismatched `SHA256SUMS.txt`, rejects non-HTTPS or unexpected redirect hosts, and validates installer filenames against path traversal.
+
 ## [0.2.2] - 2026-12-19
 
 ### Fixed

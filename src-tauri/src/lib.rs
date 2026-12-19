@@ -7,6 +7,7 @@ mod installer;
 mod logs;
 mod models;
 mod spt;
+mod updater;
 
 use std::sync::Arc;
 
@@ -150,6 +151,8 @@ pub fn run() {
             commands::set_mod_version,
             commands::list_log_sources,
             commands::read_log_source,
+            commands::check_app_update,
+            commands::download_and_install_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Stash Mod Manager");
