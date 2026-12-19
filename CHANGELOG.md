@@ -3,6 +3,17 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.3] - 2026-12-19
+
+### Fixed
+- **External browser links did not open**: added `opener:allow-default-urls` to Tauri capabilities so `http://` and `https://` links open in the default browser instead of failing silently.
+- **Folder quick-open buttons failed with `Not allowed to open path`**: replaced raw frontend `openPath` calls with an allowlisted Rust `open_folder` command (`spt_root`, `plugins`, `server_mods`, `app_data`, `logs`), fixing folder opening in Settings and Logs without granting broad filesystem scope.
+- **Companion root executables were stripped during mod installation**: archive normalization now preserves single-segment `.exe` and `.exe.config` files placed alongside `BepInEx/` or `SPT_Runtime/` (such as Server Value Modifier [SVM]'s `Greed.exe`), while still rejecting protected SPT core files and standalone executables without SPT folders.
+- **Visible errors for Settings links**: link open errors in Settings are now reported via toast notifications instead of being silently ignored.
+
+### Changed
+- **Updated User-Agent headers**: bumped Forge API and updater headers to `stash-mod-manager/0.4.3`.
+
 ## [0.4.2] - 2026-12-19
 
 ### Fixed

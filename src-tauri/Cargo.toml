@@ -1,6 +1,6 @@
 [package]
 name = "stash-mod-manager"
-version = "0.4.2"
+version = "0.4.3"
 description = "Fast, lightweight desktop mod manager for Single Player Tushonka (SPT 4.x)"
 authors = ["T58574"]
 license = "MIT"
