@@ -35,18 +35,26 @@ pub fn detect_conflicts(
     rel_paths: &[String],
     exclude_mod_id: Option<&str>,
 ) -> AppResult<Vec<InstallConflict>> {
-    let owners = db.file_owners_map(exclude_mod_id)?;
+    let other_owners = db.file_owners_map(exclude_mod_id)?;
+    let self_owned: std::collections::HashSet<String> = match exclude_mod_id {
+        Some(id) => db
+            .get_mod_files(id)?
+            .into_iter()
+            .map(|f| f.rel_path.to_ascii_lowercase())
+            .collect(),
+        None => std::collections::HashSet::new(),
+    };
     let mut conflicts = Vec::new();
     for rel in rel_paths {
         let lower = rel.to_ascii_lowercase();
-        if let Some((owner_id, owner_name, _)) = owners.get(&lower) {
+        if let Some((owner_id, owner_name, _)) = other_owners.get(&lower) {
             conflicts.push(InstallConflict {
                 rel_path: rel.clone(),
                 owner_mod_id: Some(owner_id.clone()),
                 owner_mod_name: Some(owner_name.clone()),
                 untracked_existing: false,
             });
-        } else if spt_root.join(rel).is_file() {
+        } else if !self_owned.contains(&lower) && spt_root.join(rel).is_file() {
             conflicts.push(InstallConflict {
                 rel_path: rel.clone(),
                 owner_mod_id: None,
