@@ -65,14 +65,20 @@ jobs:
           if (-not $raw) { throw "NSIS installer not found." }
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           $cleanName = "Stash-Mod-Manager_${ver}_x64-setup.exe"
+          $zipName = "Stash-Mod-Manager_${ver}_x64-setup.zip"
           $dest = Join-Path "dist-release" $cleanName
+          $zipDest = Join-Path "dist-release" $zipName
           Copy-Item $raw.FullName $dest
+          Compress-Archive -Path $dest -DestinationPath $zipDest -Force
           $hash = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $cleanName" | Out-File -FilePath "dist-release\SHA256SUMS.txt" -Encoding ascii -NoNewline
+          $zipHash = (Get-FileHash $zipDest -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $cleanName`n$zipHash  $zipName" | Out-File -FilePath "dist-release\SHA256SUMS.txt" -Encoding ascii -NoNewline
           "INSTALLER_PATH=$dest" >> $env:GITHUB_ENV
           "INSTALLER_NAME=$cleanName" >> $env:GITHUB_ENV
+          "INSTALLER_ZIP_NAME=$zipName" >> $env:GITHUB_ENV
           "INSTALLER_SHA256=$hash" >> $env:GITHUB_ENV
-          Write-Host "Prepared $cleanName (sha256: $hash)"
+          "INSTALLER_ZIP_SHA256=$zipHash" >> $env:GITHUB_ENV
+          Write-Host "Prepared $cleanName ($hash) and $zipName ($zipHash)"
 
       - name: Extract CHANGELOG release notes
         shell: pwsh
@@ -150,10 +156,10 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $exists = gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "dist-release\$env:INSTALLER_NAME" "dist-release\SHA256SUMS.txt" --clobber
+            gh release upload $tag "dist-release\$env:INSTALLER_NAME" "dist-release\$env:INSTALLER_ZIP_NAME" "dist-release\SHA256SUMS.txt" --clobber
             gh release edit $tag --notes-file "dist-release\NOTES.md"
           } else {
-            gh release create $tag "dist-release\$env:INSTALLER_NAME" "dist-release\SHA256SUMS.txt" `
+            gh release create $tag "dist-release\$env:INSTALLER_NAME" "dist-release\$env:INSTALLER_ZIP_NAME" "dist-release\SHA256SUMS.txt" `
               --title "Stash Mod Manager $tag" `
               --notes-file "dist-release\NOTES.md"
           }
@@ -163,13 +169,14 @@ jobs:
         run: |
           $ver = $env:VERSION
           $tag = $env:GITHUB_REF_NAME
-          $dl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$env:INSTALLER_NAME"
+          $dl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$env:INSTALLER_ZIP_NAME"
           $vt = "https://www.virustotal.com/gui/file/$env:INSTALLER_SHA256"
           @"
           ### Forge Version Card ($ver)
           - **Version Number**: ``$ver``
-          - **Download Link**: $dl
+          - **Download Link (.zip for Forge)**: $dl
           - **SPT Version Constraint**: ``~4.1.0``
-          - **VirusTotal Link**: $vt
-          - **SHA-256**: ``$env:INSTALLER_SHA256``
+          - **VirusTotal Link (installer .exe)**: $vt
+          - **Installer SHA-256**: ``$env:INSTALLER_SHA256``
+          - **Zip SHA-256**: ``$env:INSTALLER_ZIP_SHA256``
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
