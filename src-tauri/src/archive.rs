@@ -93,6 +93,17 @@ fn is_top_level_doc_file(parts: &[&str]) -> bool {
         || lower.starts_with("changelog")
 }
 
+/// Companion executables placed at the SPT root alongside `BepInEx/` or `SPT_Runtime/`
+/// (for example SVM's `Greed.exe`). Protected core files are intentionally kept so the
+/// installer rejects them with `PROTECTED_CORE_FILE` instead of silently ignoring them.
+fn is_root_companion_file(parts: &[&str]) -> bool {
+    if parts.len() != 1 {
+        return false;
+    }
+    let lower = parts[0].to_ascii_lowercase();
+    lower.ends_with(".exe") || lower.ends_with(".exe.config")
+}
+
 /// Normalize archive entries to SPT 4.x relative paths (`BepInEx/...` or `SPT_Runtime/...`).
 /// Returns `(normalized_entries, wrapper_stripped)`.
 fn normalize_entries(raw_entries: &[(String, u64)]) -> AppResult<(Vec<ArchiveFileEntry>, Option<String>)> {
@@ -179,17 +190,19 @@ fn normalize_entries(raw_entries: &[(String, u64)]) -> AppResult<(Vec<ArchiveFil
             continue;
         }
         let rest = &parts[strip_prefix.len()..];
-        let Some(canon_root) = is_canonical_root(rest[0]) else {
+        let rel_path = if let Some(canon_root) = is_canonical_root(rest[0]) {
+            if rest.len() < 2 {
+                continue;
+            }
+            let mut normalized_parts = Vec::with_capacity(rest.len());
+            normalized_parts.push(canon_root);
+            normalized_parts.extend_from_slice(&rest[1..]);
+            normalized_parts.join("/")
+        } else if is_root_companion_file(rest) {
+            rest[0].to_string()
+        } else {
             continue;
         };
-        if rest.len() < 2 {
-            continue;
-        }
-
-        let mut normalized_parts = Vec::with_capacity(rest.len());
-        normalized_parts.push(canon_root);
-        normalized_parts.extend_from_slice(&rest[1..]);
-        let rel_path = normalized_parts.join("/");
         let (layer, is_config) = classify_path(&rel_path);
 
         out.push(ArchiveFileEntry {
@@ -602,6 +615,68 @@ mod tests {
         assert_eq!(staged[0].layer, "patcher");
         assert_eq!(staged[0].size, 11);
         assert_eq!(staged[0].sha256, sha256_file(&staged[0].staged_path).unwrap());
+    }
+
+    #[test]
+    fn preserves_root_companion_executables_like_svm_greed() {
+        let dir = tempdir().unwrap();
+        let zip_path = dir.path().join("svm.zip");
+        make_zip(
+            &zip_path,
+            &[
+                ("Greed.exe", b"MZ-greed"),
+                ("SPT_Runtime/user/mods/[SVM] Server Value Modifier/ServerValueModifier.dll", b"svm"),
+                ("README.md", b"docs"),
+            ],
+        );
+
+        let info = inspect_zip(&zip_path).unwrap();
+        let rels: Vec<&str> = info.files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert_eq!(
+            rels,
+            vec![
+                "Greed.exe",
+                "SPT_Runtime/user/mods/[SVM] Server Value Modifier/ServerValueModifier.dll",
+            ]
+        );
+        assert_eq!(info.layers, vec!["server".to_string()]);
+    }
+
+    #[test]
+    fn rejects_standalone_exe_without_spt_folders() {
+        let dir = tempdir().unwrap();
+        let zip_path = dir.path().join("tool.zip");
+        make_zip(&zip_path, &[("RandomTool.exe", b"MZ")]);
+
+        let err = inspect_zip(&zip_path).unwrap_err();
+        assert_eq!(err.code(), "UNSUPPORTED_LAYOUT");
+    }
+
+    #[test]
+    fn preserves_wrapped_root_companion_executable() {
+        let dir = tempdir().unwrap();
+        let zip_path = dir.path().join("svm-wrapped.zip");
+        make_zip(
+            &zip_path,
+            &[
+                ("SVM-2.2.3/Greed.exe", b"MZ-greed"),
+                ("SVM-2.2.3/Greed.exe.config", b"<configuration/>"),
+                ("SVM-2.2.3/SPT_Runtime/user/mods/SVM/ServerValueModifier.dll", b"svm"),
+                ("SVM-2.2.3/README.txt", b"docs"),
+            ],
+        );
+
+        let info = inspect_zip(&zip_path).unwrap();
+        assert_eq!(info.wrapper_stripped.as_deref(), Some("SVM-2.2.3"));
+        let rels: Vec<&str> = info.files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert_eq!(
+            rels,
+            vec![
+                "Greed.exe",
+                "Greed.exe.config",
+                "SPT_Runtime/user/mods/SVM/ServerValueModifier.dll",
+            ]
+        );
     }
 
     #[test]
