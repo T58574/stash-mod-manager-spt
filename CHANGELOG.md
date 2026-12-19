@@ -3,6 +3,17 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-19
+
+### Added
+- **AI Mod Pack Builder (`stash-mod-manager/pack@1`)**: added an **AI Pack** modal in Installed Mods that generates a tailored EN/RU prompt containing your detected SPT version, Fika preference, already-installed mods, Forge API endpoints, and strict anti-hallucination rules.
+- **Paste & drag-and-drop JSON import**: paste raw or fenced ```` ```json ```` pack responses from any AI assistant (or drag-and-drop `.json` files straight into the window), with 256 KB / 100-entry limits, control-character sanitization, and deduplication.
+- **Live Forge validation & profile creation**: ignores untrusted `version` / `versionId` fields in `pack@1`, resolves every `forgeId` live against Forge API with strict SPT SemVer checks, recursively collects missing required dependencies, estimates download size, flags missing/incompatible/non-Fika entries, and lets you select items and save the installed pack directly as a named profile.
+
+### Changed
+- **Forge-ready `.zip` release asset**: `.github/workflows/release.yml` now wraps the NSIS installer inside `Stash-Mod-Manager_<ver>_x64-setup.zip` alongside the raw `.exe` (for the built-in self-updater), records both hashes in `SHA256SUMS.txt`, and prints the `.zip` URL in the Forge summary card.
+- **Updated User-Agent headers**: bumped Forge API and updater headers to `stash-mod-manager/0.4.0`.
+
 ## [0.3.1] - 2026-12-19
 
 ### Changed
