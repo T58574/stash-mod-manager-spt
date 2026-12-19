@@ -206,6 +206,25 @@ pub struct UninstallResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DiskModCandidate {
+    pub key: String,
+    pub name: String,
+    pub rel_root: String,
+    pub layers: Vec<String>,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub sample_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptExistingResult {
+    pub adopted: Vec<InstalledMod>,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ForgeSearchParams {
     pub query: Option<String>,
     pub spt_version: Option<String>,

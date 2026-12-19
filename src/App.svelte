@@ -403,6 +403,27 @@
     }
   }
 
+  async function handleScanExistingMods() {
+    try {
+      return await api.scanExistingMods();
+    } catch (e) {
+      notify("error", translateError(lang, e));
+      throw e;
+    }
+  }
+
+  async function handleAdoptExistingMods(keys: string[]) {
+    try {
+      const res = await api.adoptExistingMods(keys);
+      await refreshLibrary();
+      updatesData = null;
+      notify("success", `${dict.library.scanDoneToast}: ${res.adopted.length}`);
+    } catch (e) {
+      notify("error", translateError(lang, e));
+      throw e;
+    }
+  }
+
   async function handleSaveProfile(name: string) {
     try {
       await api.saveProfile(name);
@@ -636,6 +657,8 @@
           onExportModlist={handleExportModlist}
           onImportModlist={handleImportModlist}
           onOpenAiPack={() => (showAiPack = true)}
+          onScanExisting={handleScanExistingMods}
+          onAdoptExisting={handleAdoptExistingMods}
         />
       {:else if activePage === "discover"}
         {#if detailAddonId !== null}

@@ -271,6 +271,21 @@ export interface UninstallResult {
   preservedFiles: string[];
 }
 
+export interface DiskModCandidate {
+  key: string;
+  name: string;
+  relRoot: string;
+  layers: string[];
+  fileCount: number;
+  totalBytes: number;
+  sampleFiles: string[];
+}
+
+export interface AdoptExistingResult {
+  adopted: InstalledMod[];
+  skipped: string[];
+}
+
 export interface UpdateCheckEntry {
   installedModId: string;
   forgeId: number;
@@ -458,6 +473,9 @@ export const api = {
   launchServer: () => invoke<void>("launch_server"),
   launchLauncher: () => invoke<void>("launch_launcher"),
   listInstalledMods: () => invoke<InstalledMod[]>("list_installed_mods"),
+  scanExistingMods: () => invoke<DiskModCandidate[]>("scan_existing_mods"),
+  adoptExistingMods: (keys: string[]) =>
+    invoke<AdoptExistingResult>("adopt_existing_mods", { keys }),
   listConflicts: () => invoke<ConflictEntry[]>("list_conflicts"),
   getModDependents: (modId: string) => invoke<string[]>("get_mod_dependents", { modId }),
   getModFilesList: (modId: string) => invoke<ModFileRecord[]>("get_mod_files_list", { modId }),

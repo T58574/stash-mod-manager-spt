@@ -121,6 +121,8 @@ pub fn run() {
             commands::launch_server,
             commands::launch_launcher,
             commands::list_installed_mods,
+            commands::scan_existing_mods,
+            commands::adopt_existing_mods,
             commands::list_conflicts,
             commands::get_mod_dependents,
             commands::get_mod_files_list,

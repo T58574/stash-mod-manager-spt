@@ -2,12 +2,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::archive::{extract_to_staging, sha256_file};
+use crate::archive::{
+    classify_path, extract_to_staging, is_protected_spt_core_file, sha256_file,
+};
 use crate::db::{now_iso_utc, now_unix, Database};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    InstallConflict, InstallMetaInput, InstallResult, InstalledMod, ModFileRecord, ToggleResult,
-    UninstallResult,
+    AdoptExistingResult, DiskModCandidate, InstallConflict, InstallMetaInput, InstallResult,
+    InstalledMod, ModFileRecord, ToggleResult, UninstallResult,
 };
 use crate::spt::ensure_not_running;
 
@@ -27,6 +29,276 @@ pub fn staging_dir(spt_root: &Path, tag: &str) -> PathBuf {
 
 pub fn backups_dir(spt_root: &Path) -> PathBuf {
     manager_dir(spt_root).join("backups")
+}
+
+struct ScannedCandidate {
+    info: DiskModCandidate,
+    rel_paths: Vec<String>,
+}
+
+fn collect_untracked_files_recursive(
+    spt_root: &Path,
+    dir: &Path,
+    tracked_lower: &std::collections::HashSet<String>,
+    depth: u8,
+    out: &mut Vec<(String, u64)>,
+) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_untracked_files_recursive(spt_root, &path, tracked_lower, depth - 1, out);
+            continue;
+        }
+        if !ft.is_file() {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(spt_root) else {
+            continue;
+        };
+        let rel_norm = rel.to_string_lossy().replace('\\', "/");
+        let lower = rel_norm.to_ascii_lowercase();
+        if lower.ends_with("/.ds_store")
+            || lower.ends_with("/thumbs.db")
+            || lower == ".ds_store"
+            || lower == "thumbs.db"
+            || is_protected_spt_core_file(&rel_norm)
+            || tracked_lower.contains(&lower)
+        {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        out.push((rel_norm, size));
+    }
+}
+
+fn scan_untracked_internal(
+    db: &Database,
+    spt_root: &Path,
+) -> AppResult<Vec<ScannedCandidate>> {
+    let tracked_lower: std::collections::HashSet<String> = db
+        .file_owners_map(None)?
+        .into_keys()
+        .map(|k| k.replace('\\', "/").to_ascii_lowercase())
+        .collect();
+
+    let roots: [(&str, &str); 3] = [
+        ("BepInEx/patchers", "patcher"),
+        ("BepInEx/plugins", "plugin"),
+        ("SPT_Runtime/user/mods", "server"),
+    ];
+
+    let mut out = Vec::new();
+    for (root_rel, layer) in roots {
+        let root_dir = spt_root.join(root_rel);
+        if !root_dir.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&root_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let name_lower = name.to_ascii_lowercase();
+            if name_lower == ".ds_store" || name_lower == "thumbs.db" {
+                continue;
+            }
+            let path = entry.path();
+            let rel_root = format!("{root_rel}/{name}");
+
+            if ft.is_dir() {
+                let mut files = Vec::new();
+                collect_untracked_files_recursive(spt_root, &path, &tracked_lower, 16, &mut files);
+                if files.is_empty() {
+                    continue;
+                }
+                files.sort_by(|a, b| a.0.cmp(&b.0));
+                let total_bytes = files.iter().map(|(_, s)| *s).sum();
+                let rel_paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+                let sample_files: Vec<String> = rel_paths.iter().take(5).cloned().collect();
+                out.push(ScannedCandidate {
+                    info: DiskModCandidate {
+                        key: format!("dir:{rel_root}"),
+                        name,
+                        rel_root,
+                        layers: vec![layer.to_string()],
+                        file_count: rel_paths.len(),
+                        total_bytes,
+                        sample_files,
+                    },
+                    rel_paths,
+                });
+            } else if ft.is_file() {
+                let lower = rel_root.to_ascii_lowercase();
+                if !name_lower.ends_with(".dll")
+                    || is_protected_spt_core_file(&rel_root)
+                    || tracked_lower.contains(&lower)
+                {
+                    continue;
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| name.clone());
+                out.push(ScannedCandidate {
+                    info: DiskModCandidate {
+                        key: format!("file:{rel_root}"),
+                        name: stem,
+                        rel_root: rel_root.clone(),
+                        layers: vec![layer.to_string()],
+                        file_count: 1,
+                        total_bytes: size,
+                        sample_files: vec![rel_root.clone()],
+                    },
+                    rel_paths: vec![rel_root],
+                });
+            }
+        }
+    }
+
+    out.sort_by(|a, b| {
+        a.info
+            .name
+            .to_ascii_lowercase()
+            .cmp(&b.info.name.to_ascii_lowercase())
+            .then_with(|| a.info.rel_root.cmp(&b.info.rel_root))
+    });
+    Ok(out)
+}
+
+pub fn scan_untracked_mods(db: &Database, spt_root: &Path) -> AppResult<Vec<DiskModCandidate>> {
+    Ok(scan_untracked_internal(db, spt_root)?
+        .into_iter()
+        .map(|c| c.info)
+        .collect())
+}
+
+pub fn adopt_untracked_mods(
+    db: &Database,
+    spt_root: &Path,
+    keys: &[String],
+) -> AppResult<AdoptExistingResult> {
+    let available: HashMap<String, ScannedCandidate> = scan_untracked_internal(db, spt_root)?
+        .into_iter()
+        .map(|c| (c.info.key.clone(), c))
+        .collect();
+
+    let mut adopted = Vec::new();
+    let mut skipped = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for key in keys {
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let Some(cand) = available.get(key) else {
+            skipped.push(key.clone());
+            continue;
+        };
+
+        let layer_tag = cand
+            .info
+            .layers
+            .first()
+            .map(String::as_str)
+            .unwrap_or("mod");
+        let slug = sanitize_slug(&cand.info.name);
+        let base_slug = if slug.is_empty() {
+            "mod".to_string()
+        } else {
+            slug.clone()
+        };
+        let base_id = format!("local-{base_slug}-{layer_tag}");
+        let mut mod_id = base_id.clone();
+        let mut suffix = 2usize;
+        while db.get_mod(&mod_id)?.is_some() {
+            mod_id = format!("{base_id}-{suffix}");
+            suffix += 1;
+        }
+
+        let mut records = Vec::with_capacity(cand.rel_paths.len());
+        let mut layers_set = BTreeSet::new();
+        for rel in &cand.rel_paths {
+            let full = spt_root.join(rel);
+            if !full.is_file() {
+                continue;
+            }
+            let sha256 = sha256_file(&full)?;
+            let size = fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+            let (layer, is_config) = classify_path(rel);
+            if layer != "config" && layer != "other" {
+                layers_set.insert(layer.to_string());
+            }
+            records.push(ModFileRecord {
+                rel_path: rel.clone(),
+                sha256,
+                size,
+                layer: layer.to_string(),
+                is_config,
+            });
+        }
+        if records.is_empty() {
+            skipped.push(key.clone());
+            continue;
+        }
+
+        let layers: Vec<String> = if layers_set.is_empty() {
+            cand.info.layers.clone()
+        } else {
+            layers_set.into_iter().collect()
+        };
+        let now = now_iso_utc();
+        let record = InstalledMod {
+            id: mod_id.clone(),
+            item_kind: "mod".to_string(),
+            forge_id: None,
+            guid: None,
+            name: cand.info.name.clone(),
+            slug: if slug.is_empty() { None } else { Some(slug) },
+            author: None,
+            version: "unknown".to_string(),
+            version_id: None,
+            summary: None,
+            thumbnail_url: None,
+            detail_url: None,
+            spt_constraint: None,
+            fika_compat: None,
+            layers,
+            file_count: records.len(),
+            enabled: true,
+            source: "local".to_string(),
+            installed_at: now.clone(),
+            updated_at: now,
+            dependencies: Vec::new(),
+            conflicts: Vec::new(),
+            spt_compat: "unknown".to_string(),
+        };
+
+        db.upsert_mod_with_files(&record, &records, &[])?;
+        if let Some(saved) = db.get_mod(&mod_id)? {
+            adopted.push(saved);
+        }
+    }
+
+    Ok(AdoptExistingResult { adopted, skipped })
 }
 
 pub fn detect_conflicts(
@@ -734,5 +1006,87 @@ mod tests {
 
         let res = toggle_mod_inner(&db, spt.path(), &r_lib.mod_record.id, false, false).unwrap();
         assert_eq!(res.dependents, vec!["Plates".to_string()]);
+    }
+
+    #[test]
+    fn scans_and_adopts_untracked_mods_safely() {
+        let spt = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+
+        // Protected SPT core files (must never be surfaced).
+        fs::create_dir_all(spt.path().join("BepInEx/plugins/spt")).unwrap();
+        fs::write(spt.path().join("BepInEx/plugins/spt/spt-core.dll"), b"core").unwrap();
+        fs::create_dir_all(spt.path().join("BepInEx/patchers")).unwrap();
+        fs::write(spt.path().join("BepInEx/patchers/spt-prepatch.dll"), b"pre").unwrap();
+
+        // Already-managed mod sharing a folder with an untracked sibling.
+        let z_managed = spt.path().join("managed.zip");
+        build_zip(
+            &z_managed,
+            &[("BepInEx/plugins/Shared/tracked.dll", b"tracked")],
+        );
+        install_from_zip_inner(
+            &db,
+            spt.path(),
+            &z_managed,
+            &meta(900, "Tracked", "1.0.0"),
+            false,
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        fs::write(spt.path().join("BepInEx/plugins/Shared/extra.dll"), b"extra").unwrap();
+
+        // Untracked loose DLL + same-named plugin & server mod folders.
+        fs::write(spt.path().join("BepInEx/plugins/DrakiaXYZ-BigBrain.dll"), b"bb").unwrap();
+        fs::write(spt.path().join("BepInEx/plugins/README.txt"), b"ignore").unwrap();
+        fs::create_dir_all(spt.path().join("BepInEx/plugins/InfiniteEverything")).unwrap();
+        fs::write(
+            spt.path().join("BepInEx/plugins/InfiniteEverything/ie.dll"),
+            b"ie-client",
+        )
+        .unwrap();
+        fs::create_dir_all(spt.path().join("SPT_Runtime/user/mods/InfiniteEverything")).unwrap();
+        fs::write(
+            spt.path().join("SPT_Runtime/user/mods/InfiniteEverything/server.dll"),
+            b"ie-server",
+        )
+        .unwrap();
+
+        let found = scan_untracked_mods(&db, spt.path()).unwrap();
+        let keys: Vec<&str> = found.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "file:BepInEx/plugins/DrakiaXYZ-BigBrain.dll",
+                "dir:BepInEx/plugins/InfiniteEverything",
+                "dir:SPT_Runtime/user/mods/InfiniteEverything",
+                "dir:BepInEx/plugins/Shared",
+            ]
+        );
+        // Only the untracked sibling file is included for Shared.
+        let shared = found.iter().find(|c| c.name == "Shared").unwrap();
+        assert_eq!(shared.file_count, 1);
+        assert_eq!(shared.sample_files, vec!["BepInEx/plugins/Shared/extra.dll"]);
+
+        // Adopt valid candidates plus a forged key outside scan roots.
+        let to_adopt = vec![
+            "file:BepInEx/plugins/DrakiaXYZ-BigBrain.dll".to_string(),
+            "dir:BepInEx/plugins/InfiniteEverything".to_string(),
+            "dir:SPT_Runtime/user/mods/InfiniteEverything".to_string(),
+            "file:EscapeFromTarkov.exe".to_string(),
+        ];
+        let res = adopt_untracked_mods(&db, spt.path(), &to_adopt).unwrap();
+        assert_eq!(res.adopted.len(), 3);
+        assert_eq!(res.skipped, vec!["file:EscapeFromTarkov.exe".to_string()]);
+        // Files stay in place on disk.
+        assert!(spt.path().join("BepInEx/plugins/DrakiaXYZ-BigBrain.dll").is_file());
+        assert!(spt.path().join("SPT_Runtime/user/mods/InfiniteEverything/server.dll").is_file());
+
+        // Re-scan no longer reports adopted mods.
+        let remaining = scan_untracked_mods(&db, spt.path()).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].name, "Shared");
     }
 }

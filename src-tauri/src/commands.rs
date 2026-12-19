@@ -9,12 +9,13 @@ use crate::db::{now_iso_utc, now_unix, Database};
 use crate::error::{AppError, AppResult};
 use crate::forge::ForgeClient;
 use crate::installer::{
-    backups_dir, detect_conflicts, dir_size, install_from_zip, manager_dir, staging_dir,
-    toggle_mod, uninstall_mod,
+    adopt_untracked_mods, backups_dir, detect_conflicts, dir_size, install_from_zip, manager_dir,
+    scan_untracked_mods, staging_dir, toggle_mod, uninstall_mod,
 };
 use crate::logs::{list_log_sources as scan_log_sources, read_log_tail};
 use crate::models::{
-    AppSettings, CacheStats, ConflictEntry, ExportedModEntry, ForgeAddonDetail,
+    AdoptExistingResult, AppSettings, CacheStats, ConflictEntry, DiskModCandidate,
+    ExportedModEntry, ForgeAddonDetail,
     ForgeAddonSearchResponse, ForgeCategory, ForgeDependencyItem, ForgeInstallPlan,
     ForgeModDetail, ForgeSearchParams, ForgeSearchResponse, ForgeSptVersion, ImportModlistItem,
     ImportModlistPlan, InstallMetaInput, InstallResult, InstalledMod, LocalMatchResult,
@@ -131,6 +132,21 @@ pub fn set_mod_version(
     version: String,
 ) -> AppResult<()> {
     state.db.set_mod_version(&mod_id, &version)
+}
+
+#[tauri::command]
+pub fn scan_existing_mods(state: State<'_, AppState>) -> AppResult<Vec<DiskModCandidate>> {
+    let root = require_spt_root(&state.db)?;
+    scan_untracked_mods(&state.db, &root)
+}
+
+#[tauri::command]
+pub fn adopt_existing_mods(
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+) -> AppResult<AdoptExistingResult> {
+    let root = require_spt_root(&state.db)?;
+    adopt_untracked_mods(&state.db, &root, &keys)
 }
 
 #[tauri::command]

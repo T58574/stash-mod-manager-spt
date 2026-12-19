@@ -13,11 +13,13 @@
     Bookmark,
     Pencil,
     PackagePlus,
+    FolderSearch,
     X,
   } from "@lucide/svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import type {
     ConflictEntry,
+    DiskModCandidate,
     InstalledMod,
     ModFileRecord,
     ModProfile,
@@ -52,6 +54,8 @@
     onExportModlist,
     onImportModlist,
     onOpenAiPack,
+    onScanExisting,
+    onAdoptExisting,
   }: {
     dict: Dict;
     lang: string;
@@ -76,6 +80,8 @@
     onExportModlist: () => void;
     onImportModlist: () => void;
     onOpenAiPack: () => void;
+    onScanExisting: () => Promise<DiskModCandidate[]>;
+    onAdoptExisting: (keys: string[]) => Promise<void>;
   } = $props();
 
   let search = $state("");
@@ -88,6 +94,14 @@
   let removePrompt = $state<InstalledMod | null>(null);
   let removeConfigs = $state(false);
   let filesModal = $state<{ mod: InstalledMod; files: ModFileRecord[] } | null>(null);
+  let scanOpen = $state(false);
+  let scanLoading = $state(false);
+  let scanAdopting = $state(false);
+  let scanCandidates = $state<DiskModCandidate[]>([]);
+  let scanSelected = $state<Record<string, boolean>>({});
+  const scanSelectedKeys = $derived(
+    scanCandidates.filter((c) => scanSelected[c.key]).map((c) => c.key)
+  );
   let versionPrompt = $state<InstalledMod | null>(null);
   let versionDraft = $state("");
 
@@ -143,12 +157,51 @@
       openUrl(url).catch(() => {});
     }
   }
+
+  async function openScanModal() {
+    scanOpen = true;
+    scanLoading = true;
+    scanCandidates = [];
+    scanSelected = {};
+    try {
+      const list = await onScanExisting();
+      scanCandidates = list;
+      const next: Record<string, boolean> = {};
+      for (const item of list) next[item.key] = true;
+      scanSelected = next;
+    } catch {
+      scanOpen = false;
+    } finally {
+      scanLoading = false;
+    }
+  }
+
+  function setAllScanSelected(value: boolean) {
+    const next: Record<string, boolean> = {};
+    for (const item of scanCandidates) next[item.key] = value;
+    scanSelected = next;
+  }
+
+  async function confirmAdoptScan() {
+    if (scanSelectedKeys.length === 0 || scanAdopting) return;
+    scanAdopting = true;
+    try {
+      await onAdoptExisting(scanSelectedKeys);
+      scanOpen = false;
+    } finally {
+      scanAdopting = false;
+    }
+  }
 </script>
 
 <div class="page">
   <header class="page-head">
     <h1>{dict.library.title}</h1>
     <div class="head-actions">
+      <button class="btn btn-secondary btn-sm" onclick={openScanModal} title={dict.library.scanTitle}>
+        <FolderSearch size={14} />
+        <span>{dict.library.scanBtn}</span>
+      </button>
       <button class="btn btn-secondary btn-sm" onclick={onOpenAiPack} title={dict.library.aiPackTitle}>
         <PackagePlus size={14} />
         <span>{dict.library.aiPackBtn}</span>
@@ -315,6 +368,10 @@
           <button class="btn btn-primary" onclick={onOpenDiscover}>
             {dict.library.openDiscover}
           </button>
+          <button class="btn btn-secondary" onclick={openScanModal}>
+            <FolderSearch size={15} />
+            <span>{dict.library.scanBtn}</span>
+          </button>
           <button class="btn btn-secondary" onclick={onPickZip}>
             {dict.library.addZip}
           </button>
@@ -350,7 +407,7 @@
                 {:else}
                   <span class="mod-title">{mod.name}</span>
                 {/if}
-                <span class="version-label tabular">v{mod.version}</span>
+                <span class="version-label tabular">{mod.version === "unknown" ? "v?" : `v${mod.version}`}</span>
                 {#if mod.sptCompat === "incompatible" && mod.enabled}
                   <span class="tag tag-fault" title={mod.sptConstraint ?? ""}>
                     <AlertTriangle size={11} />
@@ -517,6 +574,83 @@
         >
           {dict.library.confirmRemove}
         </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if scanOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={() => !scanAdopting && (scanOpen = false)}>
+    <div class="modal-panel scan-modal" onclick={(e) => e.stopPropagation()}>
+      <div class="m-head">
+        <h3>{dict.library.scanTitle}</h3>
+        <button
+          class="btn btn-ghost btn-icon"
+          disabled={scanAdopting}
+          onclick={() => (scanOpen = false)}
+        >
+          <X size={16} />
+        </button>
+      </div>
+      <div class="m-body scan-body">
+        <p>{dict.library.scanBody}</p>
+        {#if scanLoading}
+          <div class="scan-status">{dict.library.scanLoading}</div>
+        {:else if scanCandidates.length === 0}
+          <div class="scan-status">{dict.library.scanEmpty}</div>
+        {:else}
+          <div class="scan-toolbar">
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => setAllScanSelected(true)}>
+              {dict.library.scanSelectAll}
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => setAllScanSelected(false)}>
+              {dict.library.scanSelectNone}
+            </button>
+            <span class="scan-count tabular">{scanSelectedKeys.length} / {scanCandidates.length}</span>
+          </div>
+          <div class="scan-list">
+            {#each scanCandidates as item (item.key)}
+              <label class="scan-row">
+                <input type="checkbox" bind:checked={scanSelected[item.key]} disabled={scanAdopting} />
+                <div class="scan-info">
+                  <div class="scan-name-line">
+                    <strong>{item.name}</strong>
+                    {#each item.layers as layer (layer)}
+                      <span class="tag tag-layer">{layerLabel(layer)}</span>
+                    {/each}
+                  </div>
+                  <code class="scan-path">{item.relRoot}</code>
+                </div>
+                <div class="scan-meta tabular">
+                  <span>{pluralFiles(item.fileCount, lang)}</span>
+                  <span>{formatBytes(item.totalBytes)}</span>
+                </div>
+              </label>
+            {/each}
+          </div>
+        {/if}
+      </div>
+      <div class="m-foot">
+        <button
+          class="btn btn-secondary"
+          disabled={scanAdopting}
+          onclick={() => (scanOpen = false)}
+        >
+          {dict.library.cancel}
+        </button>
+        {#if scanCandidates.length > 0}
+          <button
+            class="btn btn-primary"
+            disabled={scanAdopting || scanSelectedKeys.length === 0}
+            onclick={confirmAdoptScan}
+          >
+            {scanAdopting
+              ? dict.library.scanImporting
+              : `${dict.library.scanImportSelected} (${scanSelectedKeys.length})`}
+          </button>
+        {/if}
       </div>
     </div>
   </div>
@@ -956,6 +1090,100 @@
   }
 
   .mf-meta {
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  .scan-modal {
+    max-width: 680px;
+  }
+
+  .scan-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 62vh;
+  }
+
+  .scan-status {
+    padding: 20px 12px;
+    text-align: center;
+    color: var(--ink-muted);
+    background: var(--surface-bench);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .scan-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .scan-count {
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .scan-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  .scan-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-bench);
+    border: 1px solid var(--border-subtle);
+    cursor: pointer;
+  }
+
+  .scan-row input {
+    accent-color: var(--accent);
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  .scan-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .scan-name-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    color: var(--ink-primary);
+    font-size: 13px;
+  }
+
+  .scan-path {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .scan-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    font-size: 11.5px;
     color: var(--ink-muted);
     white-space: nowrap;
   }
