@@ -1,0 +1,707 @@
+<script lang="ts">
+  import {
+    Plus,
+    Search,
+    Package,
+    Trash2,
+    FileText,
+    ExternalLink,
+    AlertTriangle,
+    X,
+  } from "@lucide/svelte";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import type {
+    ConflictEntry,
+    InstalledMod,
+    ModFileRecord,
+    RunningProcesses,
+  } from "../api/backend";
+  import type { Dict } from "../i18n/en";
+  import { formatBytes, isSafeHttpUrl } from "../utils/format";
+
+  type FilterKey = "all" | "enabled" | "disabled" | "conflicts";
+
+  let {
+    dict,
+    mods,
+    conflicts,
+    running,
+    busyModId,
+    onPickZip,
+    onOpenDiscover,
+    onOpenForgeMod,
+    onToggleMod,
+    onLoadDependents,
+    onLoadFiles,
+    onRemoveMod,
+  }: {
+    dict: Dict;
+    mods: InstalledMod[];
+    conflicts: ConflictEntry[];
+    running: RunningProcesses;
+    busyModId: string | null;
+    onPickZip: () => void;
+    onOpenDiscover: () => void;
+    onOpenForgeMod: (forgeId: number) => void;
+    onToggleMod: (modId: string, enabled: boolean) => void;
+    onLoadDependents: (modId: string) => Promise<string[]>;
+    onLoadFiles: (modId: string) => Promise<ModFileRecord[]>;
+    onRemoveMod: (modId: string, removeConfigs: boolean) => void;
+  } = $props();
+
+  let search = $state("");
+  let filter = $state<FilterKey>("all");
+
+  let disablePrompt = $state<{ mod: InstalledMod; dependents: string[] } | null>(null);
+  let removePrompt = $state<InstalledMod | null>(null);
+  let removeConfigs = $state(false);
+  let filesModal = $state<{ mod: InstalledMod; files: ModFileRecord[] } | null>(null);
+
+  const activeConflicts = $derived(conflicts.filter((c) => c.active));
+  const anyRunning = $derived(running.server || running.launcher || running.game);
+
+  const filteredMods = $derived.by(() => {
+    const q = search.trim().toLowerCase();
+    return mods.filter((m) => {
+      if (filter === "enabled" && !m.enabled) return false;
+      if (filter === "disabled" && m.enabled) return false;
+      if (filter === "conflicts" && m.conflicts.length === 0) return false;
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        (m.author?.toLowerCase().includes(q) ?? false) ||
+        (m.slug?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  });
+
+  function layerLabel(layer: string): string {
+    if (layer === "patcher") return dict.library.layerPatcher;
+    if (layer === "plugin") return dict.library.layerPlugin;
+    if (layer === "server") return dict.library.layerServer;
+    if (layer === "config") return dict.library.layerConfig;
+    return dict.library.layerOther;
+  }
+
+  async function requestToggle(mod: InstalledMod) {
+    if (mod.enabled) {
+      const deps = await onLoadDependents(mod.id);
+      if (deps.length > 0) {
+        disablePrompt = { mod, dependents: deps };
+        return;
+      }
+    }
+    onToggleMod(mod.id, !mod.enabled);
+  }
+
+  async function showFiles(mod: InstalledMod) {
+    const files = await onLoadFiles(mod.id);
+    filesModal = { mod, files };
+  }
+
+  function openExternal(url: string | null) {
+    if (url && isSafeHttpUrl(url)) {
+      openUrl(url).catch(() => {});
+    }
+  }
+</script>
+
+<div class="page">
+  <header class="page-head">
+    <h1>{dict.library.title}</h1>
+    <div class="head-actions">
+      <button class="btn btn-primary" onclick={onPickZip}>
+        <Plus size={16} />
+        <span>{dict.library.addZip}</span>
+      </button>
+    </div>
+  </header>
+
+  {#if anyRunning}
+    <div class="banner banner-warn">
+      <AlertTriangle size={15} />
+      <span>{dict.library.runningWarning}</span>
+    </div>
+  {/if}
+
+  {#if activeConflicts.length > 0}
+    <div class="banner banner-warn">
+      <AlertTriangle size={15} />
+      <span>
+        <strong class="tabular">{activeConflicts.length}</strong>
+        {dict.library.conflictsBanner}
+      </span>
+      <button class="link-btn" onclick={() => (filter = "conflicts")}>
+        {dict.library.filterConflicts}
+      </button>
+    </div>
+  {/if}
+
+  {#if mods.length > 0}
+    <div class="toolbar">
+      <div class="search-wrap">
+        <Search size={15} />
+        <input
+          class="field search-input"
+          type="text"
+          bind:value={search}
+          placeholder={dict.library.searchPlaceholder}
+        />
+      </div>
+      <div class="filter-tabs">
+        <button class="f-tab" class:active={filter === "all"} onclick={() => (filter = "all")}>
+          {dict.library.filterAll}
+          <span class="tabular count">{mods.length}</span>
+        </button>
+        <button class="f-tab" class:active={filter === "enabled"} onclick={() => (filter = "enabled")}>
+          {dict.library.filterEnabled}
+          <span class="tabular count">{mods.filter((m) => m.enabled).length}</span>
+        </button>
+        <button class="f-tab" class:active={filter === "disabled"} onclick={() => (filter = "disabled")}>
+          {dict.library.filterDisabled}
+          <span class="tabular count">{mods.filter((m) => !m.enabled).length}</span>
+        </button>
+        {#if activeConflicts.length > 0}
+          <button
+            class="f-tab warn"
+            class:active={filter === "conflicts"}
+            onclick={() => (filter = "conflicts")}
+          >
+            {dict.library.filterConflicts}
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <div class="page-scroll">
+    {#if mods.length === 0}
+      <div class="state-box">
+        <Package size={36} strokeWidth={1.5} />
+        <h3>{dict.library.emptyTitle}</h3>
+        <p>{dict.library.emptyBody}</p>
+        <div class="empty-actions">
+          <button class="btn btn-primary" onclick={onOpenDiscover}>
+            {dict.library.openDiscover}
+          </button>
+          <button class="btn btn-secondary" onclick={onPickZip}>
+            {dict.library.addZip}
+          </button>
+        </div>
+      </div>
+    {:else if filteredMods.length === 0}
+      <div class="state-box">
+        <p>{dict.library.noMatches}</p>
+      </div>
+    {:else}
+      <div class="manifest-list">
+        {#each filteredMods as mod (mod.id)}
+          <div class="manifest-row" class:disabled={!mod.enabled}>
+            {#if mod.thumbnailUrl}
+              <img class="row-thumb" src={mod.thumbnailUrl} alt="" loading="lazy" referrerpolicy="no-referrer" />
+            {:else}
+              <div class="row-thumb row-thumb-empty"><Package size={18} /></div>
+            {/if}
+
+            <div class="row-main">
+              <div class="row-title-line">
+                {#if mod.forgeId}
+                  <button class="mod-title-btn" onclick={() => onOpenForgeMod(mod.forgeId!)}>
+                    {mod.name}
+                  </button>
+                {:else}
+                  <span class="mod-title">{mod.name}</span>
+                {/if}
+                <span class="version-label tabular">v{mod.version}</span>
+                {#if mod.conflicts.length > 0 && mod.enabled}
+                  <span class="tag tag-warn">
+                    <AlertTriangle size={11} />
+                    {dict.library.conflictBadge}
+                  </span>
+                {/if}
+              </div>
+
+              <div class="row-meta">
+                {#if mod.author}
+                  <span class="meta-author">{mod.author}</span>
+                {/if}
+                <span class="tag">{mod.source === "forge" ? dict.library.forgeBadge : dict.library.localBadge}</span>
+                {#each mod.layers as layer (layer)}
+                  <span class="tag tag-layer">{layerLabel(layer)}</span>
+                {/each}
+                <span class="meta-files tabular">{mod.fileCount} {dict.library.filesCount}</span>
+              </div>
+            </div>
+
+            <div class="row-actions">
+              <button
+                class="btn btn-ghost btn-icon"
+                title={dict.library.filesTitle}
+                onclick={() => showFiles(mod)}
+              >
+                <FileText size={15} />
+              </button>
+              {#if mod.detailUrl}
+                <button
+                  class="btn btn-ghost btn-icon"
+                  title={dict.library.openForge}
+                  onclick={() => openExternal(mod.detailUrl)}
+                >
+                  <ExternalLink size={15} />
+                </button>
+              {/if}
+              <button
+                class="btn btn-ghost btn-icon delete-btn"
+                title={dict.library.remove}
+                disabled={busyModId === mod.id}
+                onclick={() => {
+                  removeConfigs = false;
+                  removePrompt = mod;
+                }}
+              >
+                <Trash2 size={15} />
+              </button>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={mod.enabled}
+                aria-label={mod.enabled ? dict.library.disable : dict.library.enable}
+                class="switch"
+                disabled={busyModId === mod.id}
+                onclick={() => requestToggle(mod)}
+              ></button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+</div>
+
+{#if disablePrompt}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={() => (disablePrompt = null)}>
+    <div class="modal-panel small-modal" onclick={(e) => e.stopPropagation()}>
+      <div class="m-head">
+        <h3>{disablePrompt.mod.name}</h3>
+        <button class="btn btn-ghost btn-icon" onclick={() => (disablePrompt = null)}>
+          <X size={16} />
+        </button>
+      </div>
+      <div class="m-body">
+        <p>{dict.library.dependentsWarning}</p>
+        <ul class="dep-ul">
+          {#each disablePrompt.dependents as dep (dep)}
+            <li>{dep}</li>
+          {/each}
+        </ul>
+      </div>
+      <div class="m-foot">
+        <button class="btn btn-secondary" onclick={() => (disablePrompt = null)}>
+          {dict.library.cancel}
+        </button>
+        <button
+          class="btn btn-danger"
+          onclick={() => {
+            const target = disablePrompt!;
+            disablePrompt = null;
+            onToggleMod(target.mod.id, false);
+          }}
+        >
+          {dict.library.disableAnyway}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if removePrompt}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={() => (removePrompt = null)}>
+    <div class="modal-panel small-modal" onclick={(e) => e.stopPropagation()}>
+      <div class="m-head">
+        <h3>{dict.library.removeTitle}</h3>
+        <button class="btn btn-ghost btn-icon" onclick={() => (removePrompt = null)}>
+          <X size={16} />
+        </button>
+      </div>
+      <div class="m-body">
+        <p>{dict.library.removeBody} <strong>{removePrompt.name}</strong>?</p>
+        <label class="cfg-check">
+          <input type="checkbox" bind:checked={removeConfigs} />
+          <span>{dict.library.removeConfigsLabel}</span>
+        </label>
+      </div>
+      <div class="m-foot">
+        <button class="btn btn-secondary" onclick={() => (removePrompt = null)}>
+          {dict.library.cancel}
+        </button>
+        <button
+          class="btn btn-danger"
+          onclick={() => {
+            const target = removePrompt!;
+            removePrompt = null;
+            onRemoveMod(target.id, removeConfigs);
+          }}
+        >
+          {dict.library.confirmRemove}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if filesModal}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={() => (filesModal = null)}>
+    <div class="modal-panel" onclick={(e) => e.stopPropagation()}>
+      <div class="m-head">
+        <h3>{filesModal.mod.name} — {dict.library.filesTitle} ({filesModal.files.length})</h3>
+        <button class="btn btn-ghost btn-icon" onclick={() => (filesModal = null)}>
+          <X size={16} />
+        </button>
+      </div>
+      <div class="m-body files-body">
+        {#each filesModal.files as f (f.relPath)}
+          <div class="mf-row">
+            <code>{f.relPath}</code>
+            <span class="mf-meta tabular">{formatBytes(f.size)}</span>
+          </div>
+        {/each}
+      </div>
+      <div class="m-foot">
+        <button class="btn btn-secondary" onclick={() => (filesModal = null)}>
+          {dict.library.close}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .page {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .page-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 20px 26px 14px;
+    gap: 16px;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .banner {
+    margin: 0 26px 12px;
+    padding: 9px 13px;
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+
+  .banner-warn {
+    background: var(--status-warn-soft);
+    border: 1px solid rgba(216, 155, 66, 0.32);
+    color: #f0cb8b;
+  }
+
+  .link-btn {
+    margin-left: auto;
+    color: var(--accent);
+    text-decoration: underline;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 26px 12px;
+    flex-wrap: wrap;
+  }
+
+  .search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 220px;
+    max-width: 360px;
+    color: var(--ink-muted);
+  }
+
+  .search-wrap :global(svg) {
+    position: absolute;
+    left: 10px;
+    pointer-events: none;
+  }
+
+  .search-input {
+    width: 100%;
+    padding-left: 32px;
+  }
+
+  .filter-tabs {
+    display: flex;
+    gap: 4px;
+  }
+
+  .f-tab {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid transparent;
+  }
+
+  .f-tab:hover {
+    color: var(--ink-primary);
+    background: var(--surface-plate);
+  }
+
+  .f-tab.active {
+    background: var(--surface-plate);
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+
+  .f-tab.warn {
+    color: #ebc077;
+  }
+
+  .count {
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .page-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 26px 26px;
+  }
+
+  .empty-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 8px;
+  }
+
+  .manifest-list {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--surface-plate);
+    overflow: hidden;
+  }
+
+  .manifest-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    transition: background-color 120ms ease, opacity 150ms ease;
+  }
+
+  .manifest-row:last-child {
+    border-bottom: 0;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .manifest-row:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+  }
+
+  .manifest-row.disabled {
+    opacity: 0.6;
+  }
+
+  .row-thumb {
+    width: 68px;
+    height: 42px;
+    object-fit: cover;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-chassis);
+    flex-shrink: 0;
+  }
+
+  .row-thumb-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-muted);
+  }
+
+  .row-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .row-title-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .mod-title,
+  .mod-title-btn {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mod-title-btn:hover {
+    color: var(--accent);
+  }
+
+  .version-label {
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .row-meta {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .meta-author {
+    color: var(--ink-secondary);
+  }
+
+  .tag-layer {
+    background: var(--surface-bench);
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .delete-btn:hover {
+    color: #ed9690;
+    background: var(--status-fault-soft);
+  }
+
+  .small-modal {
+    max-width: 440px;
+  }
+
+  .m-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 15px 18px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .m-head h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .m-body {
+    padding: 16px 18px;
+    font-size: 13.5px;
+    color: var(--ink-secondary);
+    overflow-y: auto;
+  }
+
+  .m-body p {
+    margin: 0 0 10px;
+  }
+
+  .m-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 18px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--surface-bench);
+  }
+
+  .dep-ul {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--ink-primary);
+  }
+
+  .cfg-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--ink-primary);
+  }
+
+  .cfg-check input {
+    accent-color: var(--accent);
+    width: 15px;
+    height: 15px;
+  }
+
+  .files-body {
+    max-height: 55vh;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .mf-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    padding: 5px 8px;
+    border-radius: 3px;
+    background: var(--surface-bench);
+  }
+
+  .mf-row code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: var(--ink-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .mf-meta {
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+</style>

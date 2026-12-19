@@ -1,0 +1,372 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface AppSettings {
+  language: string;
+  sptRoot: string | null;
+  sptVersionOverride: string | null;
+  fikaOnly: boolean;
+  keepArchiveBackups: boolean;
+  onboardingDone: boolean;
+}
+
+export interface SptInspection {
+  path: string;
+  exists: boolean;
+  isValidSpt4: boolean;
+  isLegacy3x: boolean;
+  hasRuntime: boolean;
+  hasServerExe: boolean;
+  hasLauncherExe: boolean;
+  hasEftExe: boolean;
+  hasBepinex: boolean;
+  hasUserMods: boolean;
+  detectedVersion: string | null;
+  tarkovVersion: string | null;
+}
+
+export interface RunningProcesses {
+  server: boolean;
+  launcher: boolean;
+  game: boolean;
+}
+
+export interface ModDependencyRecord {
+  forgeId: number | null;
+  guid: string | null;
+  name: string;
+}
+
+export interface ModFileRecord {
+  relPath: string;
+  sha256: string;
+  size: number;
+  layer: string;
+  isConfig: boolean;
+}
+
+export interface InstalledMod {
+  id: string;
+  forgeId: number | null;
+  guid: string | null;
+  name: string;
+  slug: string | null;
+  author: string | null;
+  version: string;
+  versionId: number | null;
+  summary: string | null;
+  thumbnailUrl: string | null;
+  detailUrl: string | null;
+  sptConstraint: string | null;
+  fikaCompat: string | null;
+  layers: string[];
+  fileCount: number;
+  enabled: boolean;
+  source: string;
+  installedAt: string;
+  updatedAt: string;
+  dependencies: ModDependencyRecord[];
+  conflicts: string[];
+}
+
+export interface ConflictEntry {
+  relPath: string;
+  modIds: string[];
+  modNames: string[];
+  active: boolean;
+}
+
+export interface ArchiveFileEntry {
+  rawPath: string;
+  relPath: string;
+  size: number;
+  layer: string;
+  isConfig: boolean;
+}
+
+export interface ArchiveInspection {
+  zipPath: string;
+  fileName: string;
+  files: ArchiveFileEntry[];
+  totalBytes: number;
+  layers: string[];
+  wrapperStripped: string | null;
+}
+
+export interface InstallConflict {
+  relPath: string;
+  ownerModId: string | null;
+  ownerModName: string | null;
+  untrackedExisting: boolean;
+}
+
+export interface ForgeCategory {
+  id: number;
+  title: string;
+  slug: string;
+}
+
+export interface ForgeSptVersion {
+  id: number;
+  version: string;
+  modCount: number;
+  colorClass: string | null;
+}
+
+export interface ForgeSourceLink {
+  url: string;
+  label: string;
+}
+
+export interface ForgeLicense {
+  name: string;
+  link: string | null;
+}
+
+export interface ForgeModBuild {
+  id: number;
+  link: string | null;
+  contentLength: number | null;
+  sptVersionConstraint: string | null;
+  verificationStatus: string | null;
+}
+
+export interface ForgeModVersion {
+  id: number;
+  version: string;
+  description: string | null;
+  link: string | null;
+  contentLength: number | null;
+  sptVersionConstraint: string | null;
+  downloads: number;
+  fikaCompatibility: string | null;
+  publishedAt: string | null;
+  builds: ForgeModBuild[];
+}
+
+export interface ForgeModSummary {
+  id: number;
+  guid: string | null;
+  name: string;
+  slug: string;
+  teaser: string | null;
+  thumbnail: string | null;
+  downloads: number;
+  endorsementsCount: number;
+  favouritesCount: number;
+  detailUrl: string | null;
+  fikaCompatibility: boolean;
+  featured: boolean;
+  ownerName: string;
+  ownerAvatar: string | null;
+  category: ForgeCategory | null;
+  publishedAt: string | null;
+  updatedAt: string | null;
+  latestVersion: ForgeModVersion | null;
+}
+
+export interface ForgeModDetail {
+  summary: ForgeModSummary;
+  descriptionHtml: string;
+  imageUrls: string[];
+  license: ForgeLicense | null;
+  sourceCodeLinks: ForgeSourceLink[];
+  versions: ForgeModVersion[];
+  fromCache: boolean;
+}
+
+export interface ForgeSearchResponse {
+  items: ForgeModSummary[];
+  currentPage: number;
+  lastPage: number;
+  total: number;
+  perPage: number;
+  fromCache: boolean;
+}
+
+export interface ForgeFileTree {
+  verifiedAt: string | null;
+  fileCount: number;
+  truncated: boolean;
+  files: string[];
+}
+
+export interface ForgeDependencyVersion {
+  id: number;
+  version: string;
+  link: string | null;
+  contentLength: number | null;
+  fikaCompatibility: string | null;
+}
+
+export interface ForgeDependencyItem {
+  id: number;
+  guid: string | null;
+  name: string;
+  slug: string;
+  conflict: boolean;
+  latestCompatibleVersion: ForgeDependencyVersion | null;
+  dependencies: ForgeDependencyItem[];
+  alreadyInstalled: boolean;
+}
+
+export interface LocalMatchResult {
+  archive: ArchiveInspection;
+  matchedMod: ForgeModSummary | null;
+  matchedVersion: ForgeModVersion | null;
+  matchConfidence: string;
+  dependencies: ForgeDependencyItem[];
+  conflicts: InstallConflict[];
+  running: RunningProcesses;
+  existingModId: string | null;
+}
+
+export interface ForgeInstallPlan {
+  modDetail: ForgeModSummary;
+  version: ForgeModVersion;
+  dependencies: ForgeDependencyItem[];
+  fileTree: ForgeFileTree | null;
+  conflicts: InstallConflict[];
+  running: RunningProcesses;
+  existingModId: string | null;
+}
+
+export interface InstallMetaInput {
+  forgeId: number | null;
+  guid: string | null;
+  name: string;
+  slug: string | null;
+  author: string | null;
+  version: string;
+  versionId: number | null;
+  summary: string | null;
+  thumbnailUrl: string | null;
+  detailUrl: string | null;
+  sptConstraint: string | null;
+  fikaCompat: string | null;
+  source: string;
+  dependencies: ModDependencyRecord[];
+}
+
+export interface InstallResult {
+  modRecord: InstalledMod;
+  installedFiles: number;
+  preservedFiles: string[];
+}
+
+export interface ToggleResult {
+  modId: string;
+  enabled: boolean;
+  movedFiles: number;
+  dependents: string[];
+}
+
+export interface UninstallResult {
+  modId: string;
+  removedFiles: number;
+  preservedFiles: string[];
+}
+
+export interface UpdateCheckEntry {
+  installedModId: string;
+  forgeId: number;
+  name: string;
+  currentVersion: string;
+  targetVersion: string | null;
+  targetVersionId: number | null;
+  downloadUrl: string | null;
+  contentLength: number | null;
+  changelog: string | null;
+  sptConstraint: string | null;
+  reason: string | null;
+  thumbnailUrl: string | null;
+}
+
+export interface UpdatesResponse {
+  sptVersion: string;
+  updates: UpdateCheckEntry[];
+  blocked: UpdateCheckEntry[];
+  upToDate: UpdateCheckEntry[];
+  incompatible: UpdateCheckEntry[];
+  unmatchedLocal: string[];
+  fromCache: boolean;
+}
+
+export interface CacheStats {
+  apiEntries: number;
+  backupsBytes: number;
+  dbBytes: number;
+}
+
+export interface AppPaths {
+  appDataDir: string;
+  dbPath: string;
+  sptRoot: string | null;
+  managerFolder: string | null;
+}
+
+export interface ForgeSearchParams {
+  query?: string;
+  sptVersion?: string;
+  categoryId?: number;
+  fikaOnly?: boolean;
+  sort?: string;
+  page?: number;
+  perPage?: number;
+}
+
+export const api = {
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) => invoke<AppSettings>("save_settings", { settings }),
+  autoDetectSpt: () => invoke<SptInspection[]>("auto_detect_spt"),
+  inspectSptPath: (path: string) => invoke<SptInspection>("inspect_spt_path", { path }),
+  getRunningProcesses: () => invoke<RunningProcesses>("get_running_processes"),
+  launchServer: () => invoke<void>("launch_server"),
+  launchLauncher: () => invoke<void>("launch_launcher"),
+  listInstalledMods: () => invoke<InstalledMod[]>("list_installed_mods"),
+  listConflicts: () => invoke<ConflictEntry[]>("list_conflicts"),
+  getModDependents: (modId: string) => invoke<string[]>("get_mod_dependents", { modId }),
+  getModFilesList: (modId: string) => invoke<ModFileRecord[]>("get_mod_files_list", { modId }),
+  setModEnabled: (modId: string, enabled: boolean) =>
+    invoke<ToggleResult>("set_mod_enabled", { modId, enabled }),
+  removeMod: (modId: string, removeConfigs: boolean) =>
+    invoke<UninstallResult>("remove_mod", { modId, removeConfigs }),
+  getSptVersions: () => invoke<ForgeSptVersion[]>("get_spt_versions"),
+  getForgeCategories: () => invoke<ForgeCategory[]>("get_forge_categories"),
+  searchForgeMods: (params: ForgeSearchParams) =>
+    invoke<ForgeSearchResponse>("search_forge_mods", { params }),
+  getForgeModDetail: (modId: number, forceRefresh = false) =>
+    invoke<ForgeModDetail>("get_forge_mod_detail", { modId, forceRefresh }),
+  getForgeInstallPlan: (modId: number, versionId?: number) =>
+    invoke<ForgeInstallPlan>("get_forge_install_plan", { modId, versionId }),
+  installForgeMod: (
+    modId: number,
+    versionId: number | undefined,
+    installDependencies: boolean,
+    overwriteConflicts: boolean
+  ) =>
+    invoke<InstallResult[]>("install_forge_mod", {
+      modId,
+      versionId,
+      installDependencies,
+      overwriteConflicts,
+    }),
+  inspectLocalArchive: (zipPath: string) =>
+    invoke<LocalMatchResult>("inspect_local_archive", { zipPath }),
+  installLocalArchive: (
+    zipPath: string,
+    meta: InstallMetaInput,
+    dependenciesToInstall: ForgeDependencyItem[],
+    overwriteConflicts: boolean
+  ) =>
+    invoke<InstallResult[]>("install_local_archive", {
+      zipPath,
+      meta,
+      dependenciesToInstall,
+      overwriteConflicts,
+    }),
+  checkModUpdates: (forceRefresh = false) =>
+    invoke<UpdatesResponse>("check_mod_updates", { forceRefresh }),
+  getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
+  clearCache: (clearBackups: boolean) => invoke<CacheStats>("clear_cache", { clearBackups }),
+  getAppPaths: () => invoke<AppPaths>("get_app_paths"),
+};

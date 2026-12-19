@@ -1,0 +1,1078 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::Duration;
+
+use ammonia::Builder as AmmoniaBuilder;
+use reqwest::Client;
+use serde_json::Value;
+use tokio::io::AsyncWriteExt;
+
+use crate::db::Database;
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    ForgeCategory, ForgeDependencyItem, ForgeDependencyVersion, ForgeFileTree, ForgeLicense,
+    ForgeModBuild, ForgeModDetail, ForgeModSummary, ForgeModVersion, ForgeSearchParams,
+    ForgeSearchResponse, ForgeSourceLink, ForgeSptVersion, UpdateCheckEntry, UpdatesResponse,
+};
+
+const BASE_URL: &str = "https://sp-mod.com/api/v0";
+const USER_AGENT: &str = "spt-mod-manager/0.1.0 (+https://github.com/T58574/spt-mod-manager)";
+const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+
+const TTL_STATIC_SECS: u64 = 6 * 3600;
+const TTL_LIST_SECS: u64 = 5 * 60;
+const TTL_DETAIL_SECS: u64 = 15 * 60;
+
+#[derive(Clone)]
+pub struct ForgeClient {
+    http: Client,
+}
+
+impl ForgeClient {
+    pub fn new() -> AppResult<Self> {
+        let http = Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        Ok(Self { http })
+    }
+
+    async fn get_json_cached(
+        &self,
+        db: &Database,
+        cache_key: &str,
+        url: &str,
+        ttl_secs: u64,
+        force_refresh: bool,
+    ) -> AppResult<(Value, bool)> {
+        if !force_refresh {
+            if let Some((payload, fresh)) = db.get_cache(cache_key, ttl_secs)? {
+                if fresh {
+                    if let Ok(json) = serde_json::from_str::<Value>(&payload) {
+                        return Ok((json, true));
+                    }
+                }
+            }
+        }
+
+        match self.http.get(url).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.as_u16() == 429 {
+                    if let Some((payload, _)) = db.get_cache(cache_key, u64::MAX)? {
+                        if let Ok(json) = serde_json::from_str::<Value>(&payload) {
+                            return Ok((json, true));
+                        }
+                    }
+                    return Err(AppError::coded(
+                        "RATE_LIMITED",
+                        "Forge API rate limit reached. Try again shortly.",
+                    ));
+                }
+                let text = resp.text().await?;
+                if !status.is_success() {
+                    return Err(AppError::coded(
+                        "FORGE_HTTP_ERROR",
+                        format!("Forge API returned HTTP {status}"),
+                    ));
+                }
+                let json: Value = serde_json::from_str(&text)?;
+                if json.get("success").and_then(|v| v.as_bool()) == Some(false) {
+                    let msg = json
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Forge API rejected the request.");
+                    return Err(AppError::coded("FORGE_API_ERROR", msg));
+                }
+                let _ = db.set_cache(cache_key, &text);
+                Ok((json, false))
+            }
+            Err(err) => {
+                // Fall back to stale cache when offline.
+                if let Some((payload, _)) = db.get_cache(cache_key, u64::MAX)? {
+                    if let Ok(json) = serde_json::from_str::<Value>(&payload) {
+                        return Ok((json, true));
+                    }
+                }
+                Err(AppError::coded(
+                    "NETWORK_OFFLINE",
+                    format!("Could not reach Forge API: {err}"),
+                ))
+            }
+        }
+    }
+
+    pub async fn get_spt_versions(&self, db: &Database) -> AppResult<Vec<ForgeSptVersion>> {
+        let url = format!("{BASE_URL}/spt/versions?per_page=30&sort=-version");
+        let (json, _) = self
+            .get_json_cached(db, "spt_versions", &url, TTL_STATIC_SECS, false)
+            .await?;
+        let mut out = Vec::new();
+        if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
+            for v in arr {
+                let Some(id) = v.get("id").and_then(|x| x.as_i64()) else {
+                    continue;
+                };
+                let Some(version) = v.get("version").and_then(|x| x.as_str()) else {
+                    continue;
+                };
+                out.push(ForgeSptVersion {
+                    id,
+                    version: version.to_string(),
+                    mod_count: v.get("mod_count").and_then(|x| x.as_i64()).unwrap_or(0),
+                    color_class: v
+                        .get("color_class")
+                        .and_then(|x| x.as_str())
+                        .map(ToOwned::to_owned),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn get_categories(&self, db: &Database) -> AppResult<Vec<ForgeCategory>> {
+        let url = format!("{BASE_URL}/mod-categories?per_page=50&sort=title");
+        let (json, _) = self
+            .get_json_cached(db, "mod_categories", &url, TTL_STATIC_SECS, false)
+            .await?;
+        let mut out = Vec::new();
+        if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
+            for c in arr {
+                if let Some(cat) = parse_category(c) {
+                    out.push(cat);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn search_mods(
+        &self,
+        db: &Database,
+        params: &ForgeSearchParams,
+    ) -> AppResult<ForgeSearchResponse> {
+        let page = params.page.unwrap_or(1).max(1);
+        let per_page = params.per_page.unwrap_or(24).clamp(1, 50);
+        let sort = params.sort.as_deref().unwrap_or("-downloads");
+
+        let mut qs = vec![
+            ("include", "versions,category".to_string()),
+            ("page", page.to_string()),
+            ("per_page", per_page.to_string()),
+            ("sort", sort.to_string()),
+        ];
+
+        if let Some(q) = params.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            qs.push(("query", q.to_string()));
+        }
+        if let Some(v) = params
+            .spt_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all")
+        {
+            qs.push(("filter[spt_version]", v.to_string()));
+        }
+        if let Some(cid) = params.category_id {
+            if cid > 0 {
+                qs.push(("filter[category_id]", cid.to_string()));
+            }
+        }
+        if params.fika_only == Some(true) {
+            qs.push(("filter[fika_compatibility]", "true".to_string()));
+        }
+
+        let url = build_url(&format!("{BASE_URL}/mods"), &qs);
+        let cache_key = format!("mods:{url}");
+        let (json, from_cache) = self
+            .get_json_cached(db, &cache_key, &url, TTL_LIST_SECS, false)
+            .await?;
+
+        let items = json
+            .get("data")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(parse_mod_summary).collect())
+            .unwrap_or_default();
+
+        let meta = json.get("meta");
+        let current_page = meta
+            .and_then(|m| m.get("current_page"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(page as u64) as u32;
+        let last_page = meta
+            .and_then(|m| m.get("last_page"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1) as u32;
+        let total = meta
+            .and_then(|m| m.get("total"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(items.len() as u64);
+
+        Ok(ForgeSearchResponse {
+            items,
+            current_page,
+            last_page,
+            total,
+            per_page,
+            from_cache,
+        })
+    }
+
+    pub async fn get_mod_detail(
+        &self,
+        db: &Database,
+        mod_id: i64,
+        force_refresh: bool,
+    ) -> AppResult<ForgeModDetail> {
+        let url = format!("{BASE_URL}/mod/{mod_id}?include=versions,license,category,source_code_links");
+        let cache_key = format!("mod_detail:{mod_id}");
+        let (json, from_cache) = self
+            .get_json_cached(db, &cache_key, &url, TTL_DETAIL_SECS, force_refresh)
+            .await?;
+        let data = json
+            .get("data")
+            .ok_or_else(|| AppError::coded("FORGE_API_ERROR", "Missing mod data payload."))?;
+        let summary = parse_mod_summary(data)
+            .ok_or_else(|| AppError::coded("FORGE_API_ERROR", "Invalid mod summary payload."))?;
+        let raw_html = data
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let (description_html, image_urls) = sanitize_mod_html(raw_html);
+        let versions = parse_versions(data.get("versions"));
+
+        let license = data.get("license").and_then(|l| {
+            let name = l.get("name").and_then(|v| v.as_str())?;
+            Some(ForgeLicense {
+                name: name.to_string(),
+                link: l.get("link").and_then(|v| v.as_str()).map(ToOwned::to_owned),
+            })
+        });
+
+        let source_code_links = data
+            .get("source_code_links")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|s| {
+                        let url = s.get("url").and_then(|v| v.as_str())?;
+                        if !is_safe_http_url(url) {
+                            return None;
+                        }
+                        let label = s
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        Some(ForgeSourceLink {
+                            url: url.to_string(),
+                            label,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(ForgeModDetail {
+            summary,
+            description_html,
+            image_urls,
+            license,
+            source_code_links,
+            versions,
+            from_cache,
+        })
+    }
+
+    pub async fn get_file_tree(
+        &self,
+        db: &Database,
+        mod_id: i64,
+        version_id: i64,
+    ) -> AppResult<Option<ForgeFileTree>> {
+        let url = format!("{BASE_URL}/mod/{mod_id}/versions/{version_id}/file-tree");
+        let cache_key = format!("file_tree:{mod_id}:{version_id}");
+        let res = self
+            .get_json_cached(db, &cache_key, &url, TTL_STATIC_SECS, false)
+            .await;
+        let Ok((json, _)) = res else {
+            return Ok(None);
+        };
+        let Some(data) = json.get("data") else {
+            return Ok(None);
+        };
+        let files = data
+            .get("files")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|s| s.as_str().map(ToOwned::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(Some(ForgeFileTree {
+            verified_at: data
+                .get("verified_at")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned),
+            file_count: data
+                .get("file_count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(files.len() as u64) as usize,
+            truncated: data
+                .get("truncated")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            files,
+        }))
+    }
+
+    pub async fn resolve_dependencies(
+        &self,
+        db: &Database,
+        mod_identifier: &str,
+        version: &str,
+        spt_version: &str,
+    ) -> AppResult<Vec<ForgeDependencyItem>> {
+        if spt_version.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let pair = format!("{mod_identifier}:{version}");
+        let url = build_url(
+            &format!("{BASE_URL}/mods/dependencies"),
+            &[
+                ("mods", pair.clone()),
+                ("spt_version", spt_version.to_string()),
+            ],
+        );
+        let cache_key = format!("deps:{pair}:{spt_version}");
+        let (json, _) = self
+            .get_json_cached(db, &cache_key, &url, TTL_DETAIL_SECS, false)
+            .await?;
+
+        let (installed_ids, installed_guids) = db.installed_forge_ids_and_guids()?;
+        let data = json.get("data").and_then(|v| v.as_object());
+        let list = data
+            .and_then(|m| m.get(&pair).or_else(|| m.values().next()))
+            .and_then(|v| v.as_array());
+
+        let items = list
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| parse_dep_item(v, &installed_ids, &installed_guids))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(items)
+    }
+
+    pub async fn check_updates(
+        &self,
+        db: &Database,
+        spt_version: &str,
+        force_refresh: bool,
+    ) -> AppResult<UpdatesResponse> {
+        let installed = db.list_mods()?;
+        let mut pairs = Vec::new();
+        let mut by_forge_id: HashMap<i64, (String, String, Option<String>)> = HashMap::new();
+        let mut unmatched_local = Vec::new();
+
+        for m in &installed {
+            if let Some(fid) = m.forge_id {
+                pairs.push(format!("{fid}:{}", m.version));
+                by_forge_id.insert(fid, (m.id.clone(), m.name.clone(), m.thumbnail_url.clone()));
+            } else {
+                unmatched_local.push(m.name.clone());
+            }
+        }
+
+        if pairs.is_empty() {
+            return Ok(UpdatesResponse {
+                spt_version: spt_version.to_string(),
+                updates: Vec::new(),
+                blocked: Vec::new(),
+                up_to_date: Vec::new(),
+                incompatible: Vec::new(),
+                unmatched_local,
+                from_cache: false,
+            });
+        }
+
+        let mods_param = pairs.join(",");
+        let url = build_url(
+            &format!("{BASE_URL}/mods/updates"),
+            &[
+                ("mods", mods_param.clone()),
+                ("spt_version", spt_version.to_string()),
+            ],
+        );
+        let cache_key = format!("updates:{spt_version}:{mods_param}");
+        let (json, from_cache) = self
+            .get_json_cached(db, &cache_key, &url, TTL_LIST_SECS, force_refresh)
+            .await?;
+
+        let data = json.get("data").unwrap_or(&Value::Null);
+        let updates = parse_update_bucket(data.get("updates"), &by_forge_id, true);
+        let blocked = parse_update_bucket(data.get("blocked_updates"), &by_forge_id, true);
+        let up_to_date = parse_update_bucket(data.get("up_to_date"), &by_forge_id, false);
+        let incompatible =
+            parse_update_bucket(data.get("incompatible_with_spt"), &by_forge_id, false);
+
+        Ok(UpdatesResponse {
+            spt_version: spt_version.to_string(),
+            updates,
+            blocked,
+            up_to_date,
+            incompatible,
+            unmatched_local,
+            from_cache,
+        })
+    }
+
+    pub async fn match_local_archive(
+        &self,
+        db: &Database,
+        file_name: &str,
+        file_paths: &[String],
+        spt_version: Option<&str>,
+    ) -> AppResult<(Option<ForgeModSummary>, Option<ForgeModVersion>, String)> {
+        let local_set: HashSet<String> = file_paths
+            .iter()
+            .map(|p| p.to_ascii_lowercase())
+            .collect();
+
+        let query = guess_search_query(file_name);
+        if query.is_empty() {
+            return Ok((None, None, "none".to_string()));
+        }
+
+        let search_res = self
+            .search_mods(
+                db,
+                &ForgeSearchParams {
+                    query: Some(query),
+                    spt_version: None,
+                    category_id: None,
+                    fika_only: None,
+                    sort: Some("-downloads".to_string()),
+                    page: Some(1),
+                    per_page: Some(8),
+                },
+            )
+            .await;
+
+        let Ok(search) = search_res else {
+            return Ok((None, None, "none".to_string()));
+        };
+
+        let mut best: Option<(ForgeModSummary, ForgeModVersion, f64)> = None;
+        let fname_lower = file_name.to_ascii_lowercase();
+
+        for cand in search.items.into_iter().take(6) {
+            let Ok(detail) = self.get_mod_detail(db, cand.id, false).await else {
+                continue;
+            };
+            // Check versions matching filename version token first, else newest 2 versions.
+            let mut versions_to_check = Vec::new();
+            for v in &detail.versions {
+                if fname_lower.contains(&v.version.to_ascii_lowercase()) {
+                    versions_to_check.push(v);
+                }
+            }
+            if versions_to_check.is_empty() {
+                for v in detail.versions.iter().take(2) {
+                    if spt_version.is_none() || versions_to_check.len() < 2 {
+                        versions_to_check.push(v);
+                    }
+                }
+            }
+
+            for v in versions_to_check.into_iter().take(2) {
+                if let Ok(Some(tree)) = self.get_file_tree(db, detail.summary.id, v.id).await {
+                    if !tree.files.is_empty() {
+                        let remote_set: HashSet<String> = tree
+                            .files
+                            .iter()
+                            .map(|p| p.replace('\\', "/").to_ascii_lowercase())
+                            .collect();
+                        let overlap = local_set.intersection(&remote_set).count();
+                        let denom = local_set.len().max(remote_set.len()).max(1);
+                        let score = overlap as f64 / denom as f64;
+                        if score >= 0.5
+                            && best
+                                .as_ref()
+                                .map(|(_, _, prev)| score > *prev)
+                                .unwrap_or(true)
+                        {
+                            best = Some((detail.summary.clone(), v.clone(), score));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((m, v, score)) = best {
+            let confidence = if score >= 0.99 { "exact" } else { "high" };
+            return Ok((Some(m), Some(v), confidence.to_string()));
+        }
+
+        Ok((None, None, "none".to_string()))
+    }
+
+    pub async fn download_archive(&self, url: &str, dest_path: &Path) -> AppResult<u64> {
+        if !url.starts_with("https://") {
+            return Err(AppError::coded(
+                "UNSAFE_URL",
+                "Only HTTPS download URLs are permitted.",
+            ));
+        }
+
+        let mut resp = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(AppError::coded(
+                "DOWNLOAD_FAILED",
+                format!("Download failed with HTTP {}", resp.status()),
+            ));
+        }
+        if !resp.url().as_str().starts_with("https://") {
+            return Err(AppError::coded(
+                "UNSAFE_URL",
+                "Download redirected to a non-HTTPS URL.",
+            ));
+        }
+
+        if let Some(ct) = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+        {
+            if ct.to_ascii_lowercase().contains("text/html") {
+                return Err(AppError::coded(
+                    "DOWNLOAD_FAILED",
+                    "Download URL returned an HTML page instead of an archive.",
+                ));
+            }
+        }
+
+        if let Some(parent) = dest_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let part_path = dest_path.with_extension("part");
+        let mut out = tokio::fs::File::create(&part_path).await?;
+        let mut total: u64 = 0;
+
+        while let Some(chunk) = resp.chunk().await? {
+            total = total.saturating_add(chunk.len() as u64);
+            if total > MAX_DOWNLOAD_BYTES {
+                drop(out);
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err(AppError::coded(
+                    "DOWNLOAD_TOO_LARGE",
+                    "Downloaded archive exceeded the 1 GB safety limit.",
+                ));
+            }
+            out.write_all(&chunk).await?;
+        }
+        out.flush().await?;
+        drop(out);
+
+        tokio::fs::rename(&part_path, dest_path).await?;
+        Ok(total)
+    }
+}
+
+pub fn sanitize_mod_html(raw: &str) -> (String, Vec<String>) {
+    let allowed_tags: HashSet<&'static str> = [
+        "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "span", "br", "hr", "ul", "ol", "li", "a",
+        "img", "table", "thead", "tbody", "tr", "th", "td", "strong", "b", "em", "i", "u", "s",
+        "del", "code", "pre", "blockquote", "details", "summary", "figure", "figcaption", "sup",
+        "sub",
+    ]
+    .into_iter()
+    .collect();
+
+    let allowed_schemes: HashSet<&'static str> = ["http", "https"].into_iter().collect();
+
+    let mut tag_attrs: HashMap<&'static str, HashSet<&'static str>> = HashMap::new();
+    tag_attrs.insert("a", ["href", "title"].into_iter().collect());
+    tag_attrs.insert(
+        "img",
+        ["src", "alt", "title", "width", "height"]
+            .into_iter()
+            .collect(),
+    );
+    tag_attrs.insert("div", ["class"].into_iter().collect());
+    tag_attrs.insert("td", ["colspan", "rowspan"].into_iter().collect());
+    tag_attrs.insert("th", ["colspan", "rowspan"].into_iter().collect());
+
+    let mut builder = AmmoniaBuilder::new();
+    builder
+        .tags(allowed_tags)
+        .tag_attributes(tag_attrs)
+        .url_schemes(allowed_schemes)
+        .link_rel(Some("noopener noreferrer"))
+        .attribute_filter(|element, attr, value| {
+            if element == "div" && attr == "class" {
+                let kept: Vec<&str> = value
+                    .split_whitespace()
+                    .filter(|c| {
+                        matches!(*c, "tabset" | "tab-panel" | "tab-title" | "tab-content")
+                    })
+                    .collect();
+                if kept.is_empty() {
+                    return None;
+                }
+                return Some(kept.join(" ").into());
+            }
+            Some(value.into())
+        });
+
+    let cleaned = builder.clean(raw).to_string();
+
+    // Inject lazy image loading, referrer suppression, and external link target after ammonia.
+    let with_img = cleaned.replace(
+        "<img ",
+        "<img loading=\"lazy\" referrerpolicy=\"no-referrer\" ",
+    );
+    let with_links = with_img.replace("<a ", "<a target=\"_blank\" ");
+    let images = extract_img_srcs(&cleaned);
+    (with_links, images)
+}
+
+fn extract_img_srcs(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("<img ") {
+        rest = &rest[pos + 5..];
+        let Some(end) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..end];
+        if let Some(src_pos) = tag.find("src=\"") {
+            let after = &tag[src_pos + 5..];
+            if let Some(q_end) = after.find('"') {
+                let url = &after[..q_end];
+                if is_safe_http_url(url) && !out.iter().any(|u: &String| u == url) {
+                    out.push(url.to_string());
+                }
+            }
+        }
+        rest = &rest[end + 1..];
+    }
+    out
+}
+
+pub fn is_safe_http_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+fn guess_search_query(file_name: &str) -> String {
+    let stem = file_name
+        .strip_suffix(".zip")
+        .or_else(|| file_name.strip_suffix(".ZIP"))
+        .unwrap_or(file_name);
+
+    let tokens: Vec<&str> = stem
+        .split(['-', '_', '.', ' '])
+        .filter(|t| {
+            let tl = t.to_ascii_lowercase();
+            !t.is_empty()
+                && !tl.chars().all(|c| c.is_ascii_digit())
+                && !(tl.starts_with('v') && tl[1..].chars().all(|c| c.is_ascii_digit()))
+                && tl != "spt"
+                && tl != "mod"
+                && tl != "release"
+                && tl != "zip"
+        })
+        .collect();
+
+    tokens.into_iter().take(4).collect::<Vec<_>>().join(" ")
+}
+
+fn build_url(base: &str, params: &[(&str, String)]) -> String {
+    let encoded: Vec<String> = params
+        .iter()
+        .map(|(k, v)| format!("{}={}", percent_encode(k), percent_encode(v)))
+        .collect();
+    format!("{base}?{}", encoded.join("&"))
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+fn parse_category(v: &Value) -> Option<ForgeCategory> {
+    Some(ForgeCategory {
+        id: v.get("id")?.as_i64()?,
+        title: v.get("title")?.as_str()?.to_string(),
+        slug: v
+            .get("slug")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+fn parse_versions(val: Option<&Value>) -> Vec<ForgeModVersion> {
+    let Some(arr) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|v| {
+            let id = v.get("id")?.as_i64()?;
+            let version = v.get("version")?.as_str()?.to_string();
+            let builds = v
+                .get("builds")
+                .and_then(|b| b.as_array())
+                .map(|bs| {
+                    bs.iter()
+                        .filter_map(|b| {
+                            Some(ForgeModBuild {
+                                id: b.get("id")?.as_i64()?,
+                                link: b
+                                    .get("link")
+                                    .and_then(|x| x.as_str())
+                                    .filter(|u| is_safe_http_url(u))
+                                    .map(ToOwned::to_owned),
+                                content_length: b.get("content_length").and_then(|x| x.as_u64()),
+                                spt_version_constraint: b
+                                    .get("spt_version_constraint")
+                                    .and_then(|x| x.as_str())
+                                    .map(ToOwned::to_owned),
+                                verification_status: b
+                                    .get("verification_status")
+                                    .and_then(|x| x.as_str())
+                                    .map(ToOwned::to_owned),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let link = v
+                .get("link")
+                .and_then(|x| x.as_str())
+                .filter(|u| is_safe_http_url(u))
+                .map(ToOwned::to_owned);
+
+            Some(ForgeModVersion {
+                id,
+                version,
+                description: v
+                    .get("description")
+                    .and_then(|x| x.as_str())
+                    .map(ToOwned::to_owned),
+                link,
+                content_length: v.get("content_length").and_then(|x| x.as_u64()),
+                spt_version_constraint: v
+                    .get("spt_version_constraint")
+                    .and_then(|x| x.as_str())
+                    .map(ToOwned::to_owned),
+                downloads: v.get("downloads").and_then(|x| x.as_i64()).unwrap_or(0),
+                fika_compatibility: v
+                    .get("fika_compatibility")
+                    .and_then(|x| x.as_str())
+                    .map(ToOwned::to_owned),
+                published_at: v
+                    .get("published_at")
+                    .and_then(|x| x.as_str())
+                    .map(ToOwned::to_owned),
+                builds,
+            })
+        })
+        .collect()
+}
+
+fn parse_mod_summary(v: &Value) -> Option<ForgeModSummary> {
+    let id = v.get("id")?.as_i64()?;
+    let name = v.get("name")?.as_str()?.to_string();
+    let slug = v
+        .get("slug")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let versions = parse_versions(v.get("versions"));
+    let latest_version = versions.into_iter().next();
+
+    let owner = v.get("owner");
+    let owner_name = owner
+        .and_then(|o| o.get("name"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("Unknown")
+        .to_string();
+    let owner_avatar = owner
+        .and_then(|o| o.get("profile_photo_url"))
+        .and_then(|x| x.as_str())
+        .filter(|u| is_safe_http_url(u))
+        .map(ToOwned::to_owned);
+
+    Some(ForgeModSummary {
+        id,
+        guid: v
+            .get("guid")
+            .and_then(|x| x.as_str())
+            .map(ToOwned::to_owned),
+        name,
+        slug,
+        teaser: v
+            .get("teaser")
+            .and_then(|x| x.as_str())
+            .map(ToOwned::to_owned),
+        thumbnail: v
+            .get("thumbnail")
+            .and_then(|x| x.as_str())
+            .filter(|u| is_safe_http_url(u))
+            .map(ToOwned::to_owned),
+        downloads: v.get("downloads").and_then(|x| x.as_i64()).unwrap_or(0),
+        endorsements_count: v
+            .get("endorsements_count")
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        favourites_count: v
+            .get("favourites_count")
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        detail_url: v
+            .get("detail_url")
+            .and_then(|x| x.as_str())
+            .filter(|u| is_safe_http_url(u))
+            .map(ToOwned::to_owned),
+        fika_compatibility: v
+            .get("fika_compatibility")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        featured: v
+            .get("featured")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        owner_name,
+        owner_avatar,
+        category: v.get("category").and_then(parse_category),
+        published_at: v
+            .get("published_at")
+            .and_then(|x| x.as_str())
+            .map(ToOwned::to_owned),
+        updated_at: v
+            .get("updated_at")
+            .and_then(|x| x.as_str())
+            .map(ToOwned::to_owned),
+        latest_version,
+    })
+}
+
+fn parse_dep_item(
+    v: &Value,
+    installed_ids: &HashSet<i64>,
+    installed_guids: &HashSet<String>,
+) -> Option<ForgeDependencyItem> {
+    let id = v.get("id")?.as_i64()?;
+    let guid = v
+        .get("guid")
+        .and_then(|x| x.as_str())
+        .map(ToOwned::to_owned);
+    let already_installed = installed_ids.contains(&id)
+        || guid
+            .as_deref()
+            .map(|g| installed_guids.contains(&g.to_ascii_lowercase()))
+            .unwrap_or(false);
+
+    let latest_compatible_version = v.get("latest_compatible_version").and_then(|lv| {
+        Some(ForgeDependencyVersion {
+            id: lv.get("id")?.as_i64()?,
+            version: lv.get("version")?.as_str()?.to_string(),
+            link: lv
+                .get("link")
+                .and_then(|x| x.as_str())
+                .filter(|u| is_safe_http_url(u))
+                .map(ToOwned::to_owned),
+            content_length: lv.get("content_length").and_then(|x| x.as_u64()),
+            fika_compatibility: lv
+                .get("fika_compatibility")
+                .and_then(|x| x.as_str())
+                .map(ToOwned::to_owned),
+        })
+    });
+
+    let dependencies = v
+        .get("dependencies")
+        .and_then(|d| d.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|child| parse_dep_item(child, installed_ids, installed_guids))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(ForgeDependencyItem {
+        id,
+        guid,
+        name: v
+            .get("name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("Unknown")
+            .to_string(),
+        slug: v
+            .get("slug")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        conflict: v.get("conflict").and_then(|x| x.as_bool()).unwrap_or(false),
+        latest_compatible_version,
+        dependencies,
+        already_installed,
+    })
+}
+
+fn parse_update_bucket(
+    val: Option<&Value>,
+    by_forge_id: &HashMap<i64, (String, String, Option<String>)>,
+    has_target: bool,
+) -> Vec<UpdateCheckEntry> {
+    let Some(arr) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            // Forge update buckets can wrap current & latest objects or expose flat fields.
+            let current = item.get("current_version").unwrap_or(item);
+            let latest = item
+                .get("latest_compatible_version")
+                .or_else(|| item.get("latest_version"))
+                .or_else(|| item.get("update"))
+                .or_else(|| item.get("target_version"));
+
+            let forge_id = current
+                .get("mod_id")
+                .or_else(|| item.get("mod_id"))
+                .or_else(|| item.get("id"))
+                .and_then(|x| x.as_i64())?;
+
+            let (installed_mod_id, fallback_name, thumbnail_url) =
+                by_forge_id.get(&forge_id)?.clone();
+
+            let name = current
+                .get("name")
+                .or_else(|| item.get("name"))
+                .and_then(|x| x.as_str())
+                .unwrap_or(&fallback_name)
+                .to_string();
+
+            let current_version = current
+                .get("version")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            let (target_version, target_version_id, download_url, content_length, changelog, spt_constraint) =
+                if has_target {
+                    if let Some(lv) = latest {
+                        (
+                            lv.get("version").and_then(|x| x.as_str()).map(ToOwned::to_owned),
+                            lv.get("id").and_then(|x| x.as_i64()),
+                            lv.get("link")
+                                .and_then(|x| x.as_str())
+                                .filter(|u| is_safe_http_url(u))
+                                .map(ToOwned::to_owned),
+                            lv.get("content_length").and_then(|x| x.as_u64()),
+                            lv.get("description")
+                                .and_then(|x| x.as_str())
+                                .map(ToOwned::to_owned),
+                            lv.get("spt_version_constraint")
+                                .and_then(|x| x.as_str())
+                                .map(ToOwned::to_owned),
+                        )
+                    } else {
+                        (None, None, None, None, None, None)
+                    }
+                } else {
+                    (None, None, None, None, None, None)
+                };
+
+            let reason = item
+                .get("reason")
+                .or_else(|| item.get("block_reason"))
+                .or_else(|| item.get("message"))
+                .and_then(|x| x.as_str())
+                .map(ToOwned::to_owned);
+
+            Some(UpdateCheckEntry {
+                installed_mod_id,
+                forge_id,
+                name,
+                current_version,
+                target_version,
+                target_version_id,
+                download_url,
+                content_length,
+                changelog,
+                spt_constraint,
+                reason,
+                thumbnail_url,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_html_and_preserves_tabset_and_safe_images() {
+        let dirty = r#"
+            <h1>Title</h1>
+            <script>alert(1)</script>
+            <iframe src="https://evil.test"></iframe>
+            <div class="tabset evil-class" onclick="steal()">
+              <div class="tab-panel">
+                <div class="tab-title">Intro</div>
+                <div class="tab-content">
+                  <p>Safe <a href="javascript:alert(2)">bad</a> <a href="https://example.com">ok</a></p>
+                  <img src="https://imgur.com/abc.jpeg" onerror="x()">
+                  <img src="javascript:evil()">
+                </div>
+              </div>
+            </div>
+        "#;
+        let (clean, imgs) = sanitize_mod_html(dirty);
+        assert!(!clean.contains("<script"));
+        assert!(!clean.contains("<iframe"));
+        assert!(!clean.contains("onclick"));
+        assert!(!clean.contains("onerror"));
+        assert!(!clean.contains("javascript:"));
+        assert!(!clean.contains("evil-class"));
+        assert!(clean.contains("class=\"tabset\""));
+        assert!(clean.contains("class=\"tab-panel\""));
+        assert!(clean.contains("class=\"tab-title\""));
+        assert!(clean.contains("class=\"tab-content\""));
+        assert!(clean.contains("loading=\"lazy\""));
+        assert!(clean.contains("referrerpolicy=\"no-referrer\""));
+        assert!(clean.contains("target=\"_blank\""));
+        assert_eq!(imgs, vec!["https://imgur.com/abc.jpeg".to_string()]);
+    }
+
+    #[test]
+    fn guesses_query_from_archive_filename() {
+        assert_eq!(
+            guess_search_query("fontaine-spt-plates-overhaul-v0.1.0.zip"),
+            "fontaine plates overhaul"
+        );
+    }
+}

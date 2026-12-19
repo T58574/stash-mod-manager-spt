@@ -1,0 +1,53 @@
+# SPT Mod Manager
+
+Fast, lightweight desktop mod manager for Single Player Tarkov (SPT 4.x), powered by the public [Forge API](https://sp-mod.com/developers).
+
+Built with Rust, Tauri v2, and Svelte 5 for low memory footprint, safe manifest-tracked installs, and a clean interface without clutter.
+
+## Features
+
+- **Welcome setup & bilingual UI**: English and Russian interface with instant switching, automatic SPT folder detection, and installation health checks on first launch.
+- **Manifest-tracked installs**: Every installed file across `BepInEx/patchers`, `BepInEx/plugins`, and `SPT_Runtime/user/mods` is recorded in SQLite with its SHA-256 hash so shared folders are never corrupted when toggling or removing a mod.
+- **Instant enable / disable**: Moves tracked files atomically inside `.modmanager/disabled/` on the same volume, with dependency warnings and conflict checks.
+- **Forge catalog browser**: Search and filter by SPT version, category, and Fika compatibility. Full mod view renders sanitized HTML descriptions with interactive tabs, image lightbox, Markdown changelogs, resolved dependencies, and verified archive file trees.
+- **Local `.zip` drag-and-drop**: Normalizes single-folder wrapper archives, rejects path traversal (`zip-slip`), symlinks, and legacy 3.x layouts, and matches archives against Forge to fetch metadata, updates, and dependencies.
+- **Safe updates & rollback**: Checks `/api/v0/mods/updates`, preserves user-edited configs (detected via SHA-256 and config paths), checks for running `SPT.Server.exe` / `EscapeFromTarkov.exe` before mutating files, and rolls back failed transactions.
+- **Built-in launch controls**: Start `SPT.Server.exe` and `SPT.Launcher.exe` directly with live process status.
+
+## Requirements
+
+- Windows 10/11 (WebView2 runtime is preinstalled on Windows 11)
+- SPT 4.x (`SPT_Runtime` layout)
+
+## Development
+
+Prerequisites: Node.js 22+, Rust stable (MSVC toolchain on Windows), Visual Studio Build Tools with C++ desktop workload.
+
+```bash
+npm install
+npm run check
+npm run tauri dev
+```
+
+To build a release installer / binary:
+
+```bash
+npm run tauri build
+```
+
+To run Rust backend unit tests:
+
+```bash
+cd src-tauri
+cargo test
+```
+
+## Privacy & Security
+
+- All state, manifests, and caches are stored locally. No accounts or telemetry.
+- HTML mod descriptions are sanitized in Rust (`ammonia`) before rendering; Markdown changelogs are sanitized with `DOMPurify`. External links open in the system browser only for `http`/`https`.
+- Respects Forge API guidelines with disk caching and a descriptive `User-Agent`.
+
+## License
+
+MIT

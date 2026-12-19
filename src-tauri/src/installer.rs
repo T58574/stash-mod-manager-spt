@@ -1,0 +1,706 @@
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::archive::{extract_to_staging, sha256_file};
+use crate::db::{now_iso_utc, now_unix, Database};
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    InstallConflict, InstallMetaInput, InstallResult, InstalledMod, ModFileRecord, ToggleResult,
+    UninstallResult,
+};
+use crate::spt::ensure_not_running;
+
+const META_DIR: &str = ".modmanager";
+
+pub fn manager_dir(spt_root: &Path) -> PathBuf {
+    spt_root.join(META_DIR)
+}
+
+pub fn disabled_mod_dir(spt_root: &Path, mod_id: &str) -> PathBuf {
+    manager_dir(spt_root).join("disabled").join(mod_id)
+}
+
+pub fn staging_dir(spt_root: &Path, tag: &str) -> PathBuf {
+    manager_dir(spt_root).join("staging").join(tag)
+}
+
+pub fn backups_dir(spt_root: &Path) -> PathBuf {
+    manager_dir(spt_root).join("backups")
+}
+
+pub fn detect_conflicts(
+    db: &Database,
+    spt_root: &Path,
+    rel_paths: &[String],
+    exclude_mod_id: Option<&str>,
+) -> AppResult<Vec<InstallConflict>> {
+    let owners = db.file_owners_map(exclude_mod_id)?;
+    let mut conflicts = Vec::new();
+    for rel in rel_paths {
+        let lower = rel.to_ascii_lowercase();
+        if let Some((owner_id, owner_name, _)) = owners.get(&lower) {
+            conflicts.push(InstallConflict {
+                rel_path: rel.clone(),
+                owner_mod_id: Some(owner_id.clone()),
+                owner_mod_name: Some(owner_name.clone()),
+                untracked_existing: false,
+            });
+        } else if spt_root.join(rel).is_file() {
+            conflicts.push(InstallConflict {
+                rel_path: rel.clone(),
+                owner_mod_id: None,
+                owner_mod_name: None,
+                untracked_existing: true,
+            });
+        }
+    }
+    Ok(conflicts)
+}
+
+pub fn make_mod_id(meta: &InstallMetaInput) -> String {
+    if let Some(fid) = meta.forge_id {
+        return format!("forge-{fid}");
+    }
+    if let Some(guid) = meta.guid.as_deref().filter(|g| !g.trim().is_empty()) {
+        return format!("guid-{}", sanitize_slug(guid));
+    }
+    format!("local-{}", sanitize_slug(&meta.name))
+}
+
+fn sanitize_slug(input: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in input.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub fn install_from_zip(
+    db: &Database,
+    spt_root: &Path,
+    zip_path: &Path,
+    meta: &InstallMetaInput,
+    overwrite_conflicts: bool,
+    keep_backup: bool,
+    existing_mod_id: Option<&str>,
+) -> AppResult<InstallResult> {
+    install_from_zip_inner(
+        db,
+        spt_root,
+        zip_path,
+        meta,
+        overwrite_conflicts,
+        keep_backup,
+        existing_mod_id,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_from_zip_inner(
+    db: &Database,
+    spt_root: &Path,
+    zip_path: &Path,
+    meta: &InstallMetaInput,
+    overwrite_conflicts: bool,
+    keep_backup: bool,
+    existing_mod_id: Option<&str>,
+    check_processes: bool,
+) -> AppResult<InstallResult> {
+    if check_processes {
+        ensure_not_running()?;
+    }
+
+    let mod_id = match existing_mod_id {
+        Some(id) => id.to_string(),
+        None => {
+            if let Some(fid) = meta.forge_id {
+                db.find_mod_by_forge_id(fid)?
+                    .unwrap_or_else(|| make_mod_id(meta))
+            } else if let Some(guid) = meta.guid.as_deref() {
+                db.find_mod_by_guid(guid)?
+                    .unwrap_or_else(|| make_mod_id(meta))
+            } else {
+                make_mod_id(meta)
+            }
+        }
+    };
+
+    let existing_mod = db.get_mod(&mod_id)?;
+    let old_files: HashMap<String, ModFileRecord> = if existing_mod.is_some() {
+        db.get_mod_files(&mod_id)?
+            .into_iter()
+            .map(|f| (f.rel_path.to_ascii_lowercase(), f))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let was_enabled = existing_mod.as_ref().map(|m| m.enabled).unwrap_or(true);
+
+    let tx_tag = format!("{mod_id}-{}", now_unix());
+    let stage = staging_dir(spt_root, &tx_tag);
+    let rollback_dir = stage.join("__rollback__");
+    let (_, staged_files) = extract_to_staging(zip_path, &stage)?;
+
+    let rel_paths: Vec<String> = staged_files.iter().map(|f| f.rel_path.clone()).collect();
+    let conflicts = detect_conflicts(db, spt_root, &rel_paths, Some(&mod_id))?;
+    if !overwrite_conflicts && !conflicts.is_empty() {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(AppError::coded(
+            "CONFLICT",
+            format!("{} file(s) already exist or belong to another mod.", conflicts.len()),
+        ));
+    }
+
+    let mut applied_moves: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut final_records: Vec<ModFileRecord> = Vec::with_capacity(staged_files.len());
+    let mut preserved_files = Vec::new();
+    let mut layers_set = BTreeSet::new();
+
+    let target_base = if was_enabled {
+        spt_root.to_path_buf()
+    } else {
+        disabled_mod_dir(spt_root, &mod_id)
+    };
+
+    let mut install_res = (|| -> AppResult<()> {
+        for sf in &staged_files {
+            if sf.layer != "config" && sf.layer != "other" {
+                layers_set.insert(sf.layer.clone());
+            }
+            let dest = target_base.join(&sf.rel_path);
+            let old_rec = old_files.get(&sf.rel_path.to_ascii_lowercase());
+
+            // Preserve user-edited configs or files modified compared to previous manifest hash.
+            if dest.is_file() {
+                let current_hash = sha256_file(&dest).unwrap_or_default();
+                let user_modified = match old_rec {
+                    Some(prev) => current_hash != prev.sha256,
+                    None => sf.is_config,
+                };
+                if existing_mod.is_some() && (sf.is_config || user_modified) {
+                    preserved_files.push(sf.rel_path.clone());
+                    final_records.push(ModFileRecord {
+                        rel_path: sf.rel_path.clone(),
+                        sha256: current_hash,
+                        size: fs::metadata(&dest).map(|m| m.len()).unwrap_or(sf.size),
+                        layer: sf.layer.clone(),
+                        is_config: sf.is_config,
+                    });
+                    continue;
+                }
+            }
+
+            let backup_path = if dest.exists() {
+                let bp = rollback_dir.join(&sf.rel_path);
+                move_file(&dest, &bp)?;
+                Some(bp)
+            } else {
+                None
+            };
+
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            move_file(&sf.staged_path, &dest)?;
+            applied_moves.push((dest, backup_path));
+
+            final_records.push(ModFileRecord {
+                rel_path: sf.rel_path.clone(),
+                sha256: sf.sha256.clone(),
+                size: sf.size,
+                layer: sf.layer.clone(),
+                is_config: sf.is_config,
+            });
+        }
+
+        // Remove obsolete unmodified files from the previous version when updating.
+        let new_lower: std::collections::HashSet<String> = staged_files
+            .iter()
+            .map(|f| f.rel_path.to_ascii_lowercase())
+            .collect();
+        for (lower_path, old_rec) in &old_files {
+            if !new_lower.contains(lower_path) {
+                let old_path = target_base.join(&old_rec.rel_path);
+                if old_path.is_file() {
+                    let current_hash = sha256_file(&old_path).unwrap_or_default();
+                    if old_rec.is_config || current_hash != old_rec.sha256 {
+                        preserved_files.push(old_rec.rel_path.clone());
+                        final_records.push(old_rec.clone());
+                    } else {
+                        let bp = rollback_dir.join(&old_rec.rel_path);
+                        let _ = move_file(&old_path, &bp);
+                        applied_moves.push((old_path.clone(), Some(bp)));
+                        prune_empty_parents(&old_path, &target_base);
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    })();
+
+    if install_res.is_ok() {
+        let layers = if layers_set.is_empty() {
+            let mut fallback = BTreeSet::new();
+            for sf in &staged_files {
+                fallback.insert(sf.layer.clone());
+            }
+            fallback.into_iter().collect()
+        } else {
+            layers_set.into_iter().collect()
+        };
+
+        let now = now_iso_utc();
+        let installed_at = existing_mod
+            .as_ref()
+            .map(|m| m.installed_at.clone())
+            .unwrap_or_else(|| now.clone());
+
+        let record = InstalledMod {
+            id: mod_id.clone(),
+            forge_id: meta.forge_id,
+            guid: meta.guid.clone(),
+            name: meta.name.clone(),
+            slug: meta.slug.clone(),
+            author: meta.author.clone(),
+            version: meta.version.clone(),
+            version_id: meta.version_id,
+            summary: meta.summary.clone(),
+            thumbnail_url: meta.thumbnail_url.clone(),
+            detail_url: meta.detail_url.clone(),
+            spt_constraint: meta.spt_constraint.clone(),
+            fika_compat: meta.fika_compat.clone(),
+            layers,
+            file_count: final_records.len(),
+            enabled: was_enabled,
+            source: meta.source.clone(),
+            installed_at,
+            updated_at: now,
+            dependencies: meta.dependencies.clone(),
+            conflicts: Vec::new(),
+        };
+
+        install_res = db.upsert_mod_with_files(&record, &final_records, &meta.dependencies);
+    }
+
+    if let Err(err) = install_res {
+        // Roll back every file move we performed.
+        for (dest, backup_opt) in applied_moves.into_iter().rev() {
+            if let Some(bp) = backup_opt {
+                if bp.exists() {
+                    let _ = fs::remove_file(&dest);
+                    let _ = move_file(&bp, &dest);
+                }
+            } else {
+                let _ = fs::remove_file(&dest);
+                prune_empty_parents(&dest, &target_base);
+            }
+        }
+        let _ = fs::remove_dir_all(&stage);
+        return Err(err);
+    }
+
+    if keep_backup {
+        let bdir = backups_dir(spt_root);
+        let _ = fs::create_dir_all(&bdir);
+        let safe_ver = sanitize_slug(&meta.version);
+        let backup_zip = bdir.join(format!("{mod_id}-{safe_ver}.zip"));
+        let _ = fs::copy(zip_path, backup_zip);
+    }
+
+    let _ = fs::remove_dir_all(&stage);
+    let mod_record = db
+        .get_mod(&mod_id)?
+        .ok_or_else(|| AppError::coded("DB_ERROR", "Installed mod could not be reloaded."))?;
+
+    Ok(InstallResult {
+        mod_record,
+        installed_files: staged_files.len(),
+        preserved_files,
+    })
+}
+
+pub fn toggle_mod(
+    db: &Database,
+    spt_root: &Path,
+    mod_id: &str,
+    enable: bool,
+) -> AppResult<ToggleResult> {
+    toggle_mod_inner(db, spt_root, mod_id, enable, true)
+}
+
+fn toggle_mod_inner(
+    db: &Database,
+    spt_root: &Path,
+    mod_id: &str,
+    enable: bool,
+    check_processes: bool,
+) -> AppResult<ToggleResult> {
+    if check_processes {
+        ensure_not_running()?;
+    }
+
+    let m = db
+        .get_mod(mod_id)?
+        .ok_or_else(|| AppError::coded("NOT_FOUND", "Mod is not installed."))?;
+    if m.enabled == enable {
+        return Ok(ToggleResult {
+            mod_id: mod_id.to_string(),
+            enabled: enable,
+            moved_files: 0,
+            dependents: Vec::new(),
+        });
+    }
+
+    let files = db.get_mod_files(mod_id)?;
+    let disabled_root = disabled_mod_dir(spt_root, mod_id);
+    let dependents = if !enable {
+        db.enabled_dependents(mod_id)?
+    } else {
+        Vec::new()
+    };
+
+    if enable {
+        // Ensure no other enabled mod currently owns any target path.
+        let owners = db.file_owners_map(Some(mod_id))?;
+        for f in &files {
+            if f.is_config {
+                continue;
+            }
+            if let Some((_, owner_name, true)) = owners.get(&f.rel_path.to_ascii_lowercase()) {
+                return Err(AppError::coded(
+                    "CONFLICT",
+                    format!("Cannot enable: {} conflicts with {owner_name}.", f.rel_path),
+                ));
+            }
+        }
+    }
+
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let res = (|| -> AppResult<()> {
+        for f in &files {
+            let live = spt_root.join(&f.rel_path);
+            let stored = disabled_root.join(&f.rel_path);
+            let (src, dst, prune_root) = if enable {
+                (stored, live, disabled_root.as_path())
+            } else {
+                (live, stored, spt_root)
+            };
+            if src.is_file() {
+                move_file(&src, &dst)?;
+                moved.push((src.clone(), dst));
+                prune_empty_parents(&src, prune_root);
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = res {
+        for (src, dst) in moved.into_iter().rev() {
+            let _ = move_file(&dst, &src);
+        }
+        return Err(err);
+    }
+
+    if enable {
+        let _ = fs::remove_dir_all(&disabled_root);
+    }
+
+    db.set_mod_enabled(mod_id, enable)?;
+    Ok(ToggleResult {
+        mod_id: mod_id.to_string(),
+        enabled: enable,
+        moved_files: moved.len(),
+        dependents,
+    })
+}
+
+pub fn uninstall_mod(
+    db: &Database,
+    spt_root: &Path,
+    mod_id: &str,
+    remove_configs: bool,
+) -> AppResult<UninstallResult> {
+    uninstall_mod_inner(db, spt_root, mod_id, remove_configs, true)
+}
+
+fn uninstall_mod_inner(
+    db: &Database,
+    spt_root: &Path,
+    mod_id: &str,
+    remove_configs: bool,
+    check_processes: bool,
+) -> AppResult<UninstallResult> {
+    if check_processes {
+        ensure_not_running()?;
+    }
+
+    let m = db
+        .get_mod(mod_id)?
+        .ok_or_else(|| AppError::coded("NOT_FOUND", "Mod is not installed."))?;
+    let files = db.get_mod_files(mod_id)?;
+    let disabled_root = disabled_mod_dir(spt_root, mod_id);
+    let base = if m.enabled {
+        spt_root
+    } else {
+        disabled_root.as_path()
+    };
+
+    let mut removed_files = 0usize;
+    let mut preserved_files = Vec::new();
+    let other_owners = db.file_owners_map(Some(mod_id))?;
+
+    for f in &files {
+        let path = base.join(&f.rel_path);
+        if !path.is_file() {
+            continue;
+        }
+        // Never delete a path still claimed by another mod.
+        if let Some((_, _, other_enabled)) = other_owners.get(&f.rel_path.to_ascii_lowercase()) {
+            if *other_enabled == m.enabled {
+                continue;
+            }
+        }
+        if !remove_configs && f.is_config {
+            preserved_files.push(f.rel_path.clone());
+            continue;
+        }
+        if !remove_configs {
+            let current_hash = sha256_file(&path).unwrap_or_default();
+            if current_hash != f.sha256 {
+                preserved_files.push(f.rel_path.clone());
+                continue;
+            }
+        }
+        fs::remove_file(&path)?;
+        removed_files += 1;
+        prune_empty_parents(&path, base);
+    }
+
+    if !m.enabled && preserved_files.is_empty() {
+        let _ = fs::remove_dir_all(&disabled_root);
+    }
+
+    db.delete_mod(mod_id)?;
+    Ok(UninstallResult {
+        mod_id: mod_id.to_string(),
+        removed_files,
+        preserved_files,
+    })
+}
+
+pub fn dir_size(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            total = total.saturating_add(dir_size(&p));
+        } else if let Ok(meta) = p.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+fn move_file(src: &Path, dst: &Path) -> AppResult<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            fs::copy(src, dst)?;
+            fs::remove_file(src)?;
+            Ok(())
+        }
+    }
+}
+
+fn prune_empty_parents(file_path: &Path, stop_root: &Path) {
+    let protected: &[&str] = &[
+        "bepinex",
+        "bepinex/patchers",
+        "bepinex/plugins",
+        "bepinex/config",
+        "spt_runtime",
+        "spt_runtime/user",
+        "spt_runtime/user/mods",
+    ];
+
+    let mut cur = file_path.parent();
+    while let Some(dir) = cur {
+        if dir == stop_root || !dir.starts_with(stop_root) {
+            break;
+        }
+        if let Ok(rel) = dir.strip_prefix(stop_root) {
+            let norm = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            if protected.contains(&norm.as_str()) {
+                break;
+            }
+        }
+        match fs::remove_dir(dir) {
+            Ok(()) => cur = dir.parent(),
+            Err(_) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ModDependencyRecord;
+    use std::io::Write;
+    use tempfile::tempdir;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    fn build_zip(path: &Path, files: &[(&str, &[u8])]) {
+        let f = fs::File::create(path).unwrap();
+        let mut z = ZipWriter::new(f);
+        for (name, data) in files {
+            z.start_file(*name, SimpleFileOptions::default()).unwrap();
+            z.write_all(data).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    fn meta(forge_id: i64, name: &str, version: &str) -> InstallMetaInput {
+        InstallMetaInput {
+            forge_id: Some(forge_id),
+            guid: Some(format!("com.test.{forge_id}")),
+            name: name.to_string(),
+            slug: Some(sanitize_slug(name)),
+            author: Some("Tester".to_string()),
+            version: version.to_string(),
+            version_id: Some(forge_id * 10),
+            summary: None,
+            thumbnail_url: None,
+            detail_url: None,
+            spt_constraint: Some("4.1.x".to_string()),
+            fika_compat: Some("compatible".to_string()),
+            source: "forge".to_string(),
+            dependencies: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn toggle_preserves_sibling_mod_in_shared_folder() {
+        let spt = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+
+        let z1 = spt.path().join("plates.zip");
+        build_zip(
+            &z1,
+            &[
+                ("BepInEx/plugins/Realism/plates.dll", b"plates"),
+                ("SPT_Runtime/user/mods/plates-srv/srv.dll", b"srv"),
+            ],
+        );
+        let z2 = spt.path().join("common.zip");
+        build_zip(
+            &z2,
+            &[
+                ("BepInEx/patchers/prepatch.dll", b"pre"),
+                ("BepInEx/plugins/Realism/common.dll", b"common"),
+            ],
+        );
+
+        let r1 = install_from_zip_inner(&db, spt.path(), &z1, &meta(3600, "Plates", "0.1.0"), false, false, None, false).unwrap();
+        let _r2 = install_from_zip_inner(&db, spt.path(), &z2, &meta(3135, "CommonLib", "1.0.1"), false, false, None, false).unwrap();
+
+        // Disable Plates: sibling common.dll inside BepInEx/plugins/Realism must remain untouched!
+        let off = toggle_mod_inner(&db, spt.path(), &r1.mod_record.id, false, false).unwrap();
+        assert!(!off.enabled);
+        assert_eq!(off.moved_files, 2);
+        assert!(!spt.path().join("BepInEx/plugins/Realism/plates.dll").exists());
+        assert!(!spt.path().join("SPT_Runtime/user/mods/plates-srv/srv.dll").exists());
+        assert!(spt.path().join("BepInEx/plugins/Realism/common.dll").exists());
+
+        // Re-enable Plates.
+        let on = toggle_mod_inner(&db, spt.path(), &r1.mod_record.id, true, false).unwrap();
+        assert!(on.enabled);
+        assert!(spt.path().join("BepInEx/plugins/Realism/plates.dll").exists());
+        assert!(spt.path().join("SPT_Runtime/user/mods/plates-srv/srv.dll").exists());
+    }
+
+    #[test]
+    fn update_preserves_user_modified_files() {
+        let spt = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+
+        let z_v1 = spt.path().join("v1.zip");
+        build_zip(
+            &z_v1,
+            &[
+                ("BepInEx/plugins/MyMod/mod.dll", b"dll-v1"),
+                ("SPT_Runtime/user/mods/mymod/settings.json", b"{\"hp\":100}"),
+            ],
+        );
+        let r1 = install_from_zip_inner(&db, spt.path(), &z_v1, &meta(100, "MyMod", "1.0.0"), false, false, None, false).unwrap();
+
+        // User edits settings.json.
+        fs::write(spt.path().join("SPT_Runtime/user/mods/mymod/settings.json"), b"{\"hp\":250}").unwrap();
+
+        let z_v2 = spt.path().join("v2.zip");
+        build_zip(
+            &z_v2,
+            &[
+                ("BepInEx/plugins/MyMod/mod.dll", b"dll-v2"),
+                ("SPT_Runtime/user/mods/mymod/settings.json", b"{\"hp\":120}"),
+            ],
+        );
+        let r2 = install_from_zip_inner(
+            &db,
+            spt.path(),
+            &z_v2,
+            &meta(100, "MyMod", "2.0.0"),
+            false,
+            false,
+            Some(&r1.mod_record.id),
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(spt.path().join("BepInEx/plugins/MyMod/mod.dll")).unwrap(), b"dll-v2");
+        assert_eq!(
+            fs::read(spt.path().join("SPT_Runtime/user/mods/mymod/settings.json")).unwrap(),
+            b"{\"hp\":250}"
+        );
+        assert!(r2.preserved_files.contains(&"SPT_Runtime/user/mods/mymod/settings.json".to_string()));
+    }
+
+    #[test]
+    fn reports_dependents_when_disabling_dependency() {
+        let spt = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+
+        let z_lib = spt.path().join("lib.zip");
+        build_zip(&z_lib, &[("BepInEx/patchers/lib.dll", b"lib")]);
+        let r_lib = install_from_zip_inner(&db, spt.path(), &z_lib, &meta(3135, "CommonLib", "1.0.1"), false, false, None, false).unwrap();
+
+        let mut m = meta(3600, "Plates", "0.1.0");
+        m.dependencies.push(ModDependencyRecord {
+            forge_id: Some(3135),
+            guid: Some("com.test.3135".to_string()),
+            name: "CommonLib".to_string(),
+        });
+        let z_plates = spt.path().join("plates.zip");
+        build_zip(&z_plates, &[("BepInEx/plugins/plates.dll", b"p")]);
+        install_from_zip_inner(&db, spt.path(), &z_plates, &m, false, false, None, false).unwrap();
+
+        let res = toggle_mod_inner(&db, spt.path(), &r_lib.mod_record.id, false, false).unwrap();
+        assert_eq!(res.dependents, vec!["Plates".to_string()]);
+    }
+}
