@@ -19,6 +19,12 @@
 
   let activeTabs = $state<Record<number, number>>({});
 
+  $effect(() => {
+    // Reset selected tabset indices when switching to a different mod/addon description.
+    html;
+    activeTabs = {};
+  });
+
   function normalizeDocument(doc: Document) {
     // Drop empty spacer paragraphs and strip redundant consecutive <br> runs.
     for (const p of Array.from(doc.body.querySelectorAll("p"))) {

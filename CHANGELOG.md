@@ -3,6 +3,25 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.5] - 2026-12-21
+
+### Added
+- **One-click catalog installs**: added a compact install/reinstall button directly on every mod and addon card in **Discover** so mods can be installed (with dependency and conflict preview) without leaving the catalog.
+- **Persistent Builds editor**: reworked **Profiles** into **Builds** (`Сборки`) with persistent active-build tracking across tabs and restarts, live diff badges (`+N / -M`), missing-mod counts, an **In build** filter tab, confirmation before deleting a build, and a full **Build Editor** modal to create, rename, and customize mod membership with checkboxes, search, and **Save & apply**.
+- **Russian category localization**: translated Forge catalog categories into Russian and sorted the dropdown alphabetically in the active language.
+- **Mod details info sidebar**: added a sticky quick-facts sidebar (author, localized category, downloads, SPT range, size, updated date, license, and links) to **Mod** and **Addon** detail pages.
+
+### Changed
+- **Preserved catalog state**: Discover filters, sorting, search query, Mods/Addons tab, loaded batches, and scroll position now persist when opening a mod card or switching sidebar tabs and returning.
+- **Cleaner Discover filter bar**: locked the **Search** button right next to the search input and removed the duplicate **Fika only** checkbox from the catalog bar (controlled centrally in **Settings**, with a subtle active indicator badge when enabled).
+- **Redesigned mod detail layout & unified HTML descriptions**: centered the detail layout across wide monitors with a framed hero card, single-row horizontally scrollable Forge tabsets, and normalized sanitized HTML descriptions (strips author inline styles/colors/fonts, removes empty spacers, wraps wide tables, and highlights short subheadings and requirement callouts).
+- **Build-scoped pack imports**: saving an imported JSON/AI pack as a build now records the pack's own mod IDs rather than unrelated enabled mods.
+- **Updated User-Agent headers**: bumped Forge API and updater headers to `stash-mod-manager/0.4.5`.
+
+### Fixed
+- **Duplicate incompatible-server banner**: removed a stray duplicated incompatible-server warning banner rendered inside the **Installed** filter tabs.
+- **Build selection & tabset reset bugs**: prevented `refreshLibrary` from overriding an explicit "No build selected" choice, handled duplicate build names cleanly on rename, prevented scroll clobbering during catalog unmount, and reset Forge tabset selection when switching between mod pages.
+
 ## [0.4.4] - 2026-12-19
 
 ### Added

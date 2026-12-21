@@ -52,6 +52,7 @@
 </script>
 
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { Search, Download, ArrowUp, Package, WifiOff, Check, Loader2 } from "@lucide/svelte";
   import {
     api,
@@ -134,7 +135,7 @@
       .sort((a, b) => a.label.localeCompare(b.label, locale));
   });
 
-  function persistState() {
+  function persistState(includeScroll = true) {
     saved.catalogTab = catalogTab;
     saved.query = query;
     saved.selectedSpt = selectedSpt;
@@ -151,7 +152,7 @@
     saved.lastPage = lastPage;
     saved.fromCache = fromCache;
     saved.brokenThumbs = brokenThumbs;
-    if (scrollEl) {
+    if (includeScroll && scrollEl) {
       saved.scrollTop = scrollEl.scrollTop;
     }
   }
@@ -196,11 +197,9 @@
     }
   });
 
-  // Persist current filter draft whenever user edits inputs or navigates away.
-  $effect(() => {
-    return () => {
-      persistState();
-    };
+  // Persist filter draft on unmount without clobbering scrollTop before rAF restore completes.
+  onDestroy(() => {
+    persistState(restoredScroll);
   });
 
   async function loadPage(targetPage: number, append = false) {

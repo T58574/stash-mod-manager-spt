@@ -851,6 +851,19 @@ impl Database {
         let json = serde_json::to_string(enabled_mod_ids)?;
         let now = now_iso_utc();
         let conn = self.conn.lock().expect("db mutex poisoned");
+        let name_taken: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM profiles WHERE name = ?1 AND id != ?2",
+                params![trimmed, profile_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if name_taken.is_some() {
+            return Err(crate::error::AppError::coded(
+                "INVALID_INPUT",
+                format!("A build named \"{trimmed}\" already exists."),
+            ));
+        }
         let updated = conn.execute(
             "UPDATE profiles
              SET name = ?1, description = ?2, enabled_mod_ids_json = ?3, updated_at = ?4

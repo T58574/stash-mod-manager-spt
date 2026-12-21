@@ -19,7 +19,7 @@ use crate::models::{
 };
 
 const BASE_URL: &str = "https://sp-mod.com/api/v0";
-const USER_AGENT: &str = "stash-mod-manager/0.4.4 (+https://github.com/T58574/stash-mod-manager-spt)";
+const USER_AGENT: &str = "stash-mod-manager/0.4.5 (+https://github.com/T58574/stash-mod-manager-spt)";
 const FORGE_REFERER: &str = "https://sp-mod.com/";
 const MAX_DOWNLOAD_BYTES: u64 = 2_684_354_560; // 2.5 GiB for large map/asset addons
 const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;

@@ -45,6 +45,7 @@
   let profiles = $state<ModProfile[]>([]);
   let activeProfileId = $state<number | null>(null);
   let selectedProfileId = $state(0);
+  let profilesInitialized = false;
   let buildBusy = $state(false);
   let conflicts = $state<ConflictEntry[]>([]);
   let running = $state<RunningProcesses>({ server: false, launcher: false, game: false });
@@ -108,8 +109,9 @@
       const nextActive = freshSettings.activeProfileId ?? null;
       activeProfileId =
         nextActive && profs.some((p) => p.id === nextActive) ? nextActive : null;
-      if (selectedProfileId === 0 && activeProfileId !== null) {
-        selectedProfileId = activeProfileId;
+      if (!profilesInitialized) {
+        profilesInitialized = true;
+        selectedProfileId = activeProfileId ?? 0;
       } else if (selectedProfileId > 0 && !profs.some((p) => p.id === selectedProfileId)) {
         selectedProfileId = activeProfileId ?? 0;
       }
@@ -456,6 +458,23 @@
     }
   }
 
+  function formatBuildAppliedToast(res: {
+    profileName: string;
+    enabledCount: number;
+    disabledCount: number;
+    movedFiles: number;
+    missingCount: number;
+  }): string {
+    const parts: string[] = [];
+    if (res.enabledCount > 0) parts.push(`+${res.enabledCount} ${dict.library.filterEnabled.toLowerCase()}`);
+    if (res.disabledCount > 0) parts.push(`−${res.disabledCount} ${dict.library.filterDisabled.toLowerCase()}`);
+    const filesPart = `${dict.library.profileAppliedFiles}: ${res.movedFiles}`;
+    const missingPart =
+      res.missingCount > 0 ? `, ${dict.library.profileMissingHint}: ${res.missingCount}` : "";
+    const detail = parts.length > 0 ? `${parts.join(", ")}, ${filesPart}` : filesPart;
+    return `${dict.library.profileApplied}: ${res.profileName} (${detail}${missingPart})`;
+  }
+
   async function handleSaveProfile(
     name: string,
     description: string | undefined,
@@ -472,10 +491,7 @@
         if (res.errors.length > 0) {
           notify("warn", `${res.profileName}: ${res.errors[0]}`);
         } else {
-          notify(
-            "success",
-            `${dict.library.profileApplied}: ${res.profileName} (+${res.enabledCount} / −${res.disabledCount}, ${dict.library.profileAppliedDetail}: ${res.movedFiles})`
-          );
+          notify("success", formatBuildAppliedToast(res));
         }
       } else {
         await refreshLibrary();
@@ -505,10 +521,7 @@
         if (res.errors.length > 0) {
           notify("warn", `${res.profileName}: ${res.errors[0]}`);
         } else {
-          notify(
-            "success",
-            `${dict.library.profileApplied}: ${res.profileName} (+${res.enabledCount} / −${res.disabledCount}, ${dict.library.profileAppliedDetail}: ${res.movedFiles})`
-          );
+          notify("success", formatBuildAppliedToast(res));
         }
       } else {
         await refreshLibrary();
@@ -530,12 +543,7 @@
       if (res.errors.length > 0) {
         notify("warn", `${res.profileName}: ${res.errors[0]}`);
       } else {
-        const missingNote =
-          res.missingCount > 0 ? ` (${dict.library.profileMissingHint}: ${res.missingCount})` : "";
-        notify(
-          "success",
-          `${dict.library.profileApplied}: ${res.profileName} (+${res.enabledCount} / −${res.disabledCount}, ${dict.library.profileAppliedDetail}: ${res.movedFiles})${missingNote}`
-        );
+        notify("success", formatBuildAppliedToast(res));
       }
     } catch (e) {
       notify("error", translateError(lang, e));

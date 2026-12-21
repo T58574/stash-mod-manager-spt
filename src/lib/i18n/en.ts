@@ -101,6 +101,8 @@ export const en = {
     profileDiffHint: "Unsaved changes vs build",
     profileMissingHint: "missing",
     profileAppliedDetail: "on / off / files",
+    profileAppliedFiles: "files",
+    deleteBuildConfirm: "Delete build (installed mods stay intact):",
     buildEditorNewTitle: "Create build",
     buildEditorEditTitle: "Edit build",
     buildEditorNameLabel: "Build name",

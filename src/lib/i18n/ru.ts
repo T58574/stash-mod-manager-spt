@@ -103,6 +103,8 @@ export const ru: Dict = {
     profileDiffHint: "Отличается от сохранённой сборки",
     profileMissingHint: "не найдено",
     profileAppliedDetail: "вкл / выкл / файлов",
+    profileAppliedFiles: "файлов",
+    deleteBuildConfirm: "Удалить сборку (установленные моды останутся на месте):",
     buildEditorNewTitle: "Создание сборки",
     buildEditorEditTitle: "Состав сборки",
     buildEditorNameLabel: "Название сборки",

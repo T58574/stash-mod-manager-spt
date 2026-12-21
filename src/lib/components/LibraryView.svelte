@@ -111,6 +111,7 @@
 
   let disablePrompt = $state<{ mod: InstalledMod; dependents: string[] } | null>(null);
   let removePrompt = $state<InstalledMod | null>(null);
+  let deleteBuildPrompt = $state<ModProfile | null>(null);
   let removeConfigs = $state(false);
   let filesModal = $state<{ mod: InstalledMod; files: ModFileRecord[] } | null>(null);
   let scanOpen = $state(false);
@@ -438,7 +439,7 @@
           class="btn btn-ghost btn-icon delete-btn"
           title={dict.library.deleteProfile}
           disabled={buildBusy}
-          onclick={() => onDeleteProfile(selectedProfile.id)}
+          onclick={() => (deleteBuildPrompt = selectedProfile)}
         >
           <Trash2 size={14} />
         </button>
@@ -770,6 +771,39 @@
           onclick={() => submitBuildModal(true)}
         >
           {dict.library.buildEditorSaveApply}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if deleteBuildPrompt}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={() => (deleteBuildPrompt = null)}>
+    <div class="modal-panel small-modal" onclick={(e) => e.stopPropagation()}>
+      <div class="m-head">
+        <h3>{dict.library.deleteProfile}</h3>
+        <button class="btn btn-ghost btn-icon" onclick={() => (deleteBuildPrompt = null)}>
+          <X size={16} />
+        </button>
+      </div>
+      <div class="m-body">
+        <p>{dict.library.deleteBuildConfirm} <strong>{deleteBuildPrompt.name}</strong>?</p>
+      </div>
+      <div class="m-foot">
+        <button class="btn btn-secondary" onclick={() => (deleteBuildPrompt = null)}>
+          {dict.library.cancel}
+        </button>
+        <button
+          class="btn btn-danger"
+          onclick={async () => {
+            const target = deleteBuildPrompt!;
+            deleteBuildPrompt = null;
+            await onDeleteProfile(target.id);
+          }}
+        >
+          {dict.library.remove}
         </button>
       </div>
     </div>
