@@ -1,16 +1,65 @@
+<script module lang="ts">
+  import type {
+    ForgeAddonSummary,
+    ForgeCategory,
+    ForgeModSummary,
+    ForgeSptVersion,
+  } from "../api/backend";
+
+  interface DiscoverCache {
+    booted: boolean;
+    catalogTab: "mods" | "addons";
+    query: string;
+    selectedSpt: string;
+    categoryId: number;
+    fikaOnly: boolean;
+    lastDefaultFikaOnly: boolean;
+    sort: string;
+    perPage: number;
+    page: number;
+    categories: ForgeCategory[];
+    sptVersions: ForgeSptVersion[];
+    items: ForgeModSummary[];
+    addons: ForgeAddonSummary[];
+    total: number;
+    lastPage: number;
+    fromCache: boolean;
+    brokenThumbs: Record<string, boolean>;
+    scrollTop: number;
+  }
+
+  const saved: DiscoverCache = {
+    booted: false,
+    catalogTab: "mods",
+    query: "",
+    selectedSpt: "init",
+    categoryId: 0,
+    fikaOnly: false,
+    lastDefaultFikaOnly: false,
+    sort: "-downloads",
+    perPage: 25,
+    page: 1,
+    categories: [],
+    sptVersions: [],
+    items: [],
+    addons: [],
+    total: 0,
+    lastPage: 1,
+    fromCache: false,
+    brokenThumbs: {},
+    scrollTop: 0,
+  };
+</script>
+
 <script lang="ts">
-  import { Search, Download, ArrowUp, Package, WifiOff } from "@lucide/svelte";
+  import { Search, Download, ArrowUp, Package, WifiOff, Check, Loader2 } from "@lucide/svelte";
   import {
     api,
-    type ForgeAddonSummary,
-    type ForgeCategory,
-    type ForgeModSummary,
-    type ForgeSptVersion,
     type InstalledMod,
   } from "../api/backend";
   import type { Dict } from "../i18n/en";
   import { translateError } from "../i18n";
-  import { formatNumber, minorBranch, proxyForgeImg } from "../utils/format";
+  import { categoryLabel, formatNumber, minorBranch, proxyForgeImg } from "../utils/format";
 
   let {
     dict,
@@ -18,42 +67,48 @@
     sptVersion,
     defaultFikaOnly,
     installedMods,
+    quickInstallingKey = null,
     onSelectMod,
     onSelectAddon,
+    onQuickInstallMod,
+    onQuickInstallAddon,
   }: {
     dict: Dict;
     lang: string;
     sptVersion: string | null;
     defaultFikaOnly: boolean;
     installedMods: InstalledMod[];
+    quickInstallingKey?: string | null;
     onSelectMod: (modId: number) => void;
     onSelectAddon: (addonId: number) => void;
+    onQuickInstallMod: (modId: number, versionId: number) => void;
+    onQuickInstallAddon: (addonId: number, versionId: number) => void;
   } = $props();
 
-  let catalogTab = $state<"mods" | "addons">("mods");
-  let query = $state("");
-  let selectedSpt = $state("init");
-  let categoryId = $state(0);
-  let fikaOnly = $state(false);
-  let sort = $state("-downloads");
-  let perPage = $state(25);
-  let page = $state(1);
+  let catalogTab = $state<"mods" | "addons">(saved.catalogTab);
+  let query = $state(saved.query);
+  let selectedSpt = $state(saved.selectedSpt);
+  let categoryId = $state(saved.categoryId);
+  let fikaOnly = $state(saved.fikaOnly);
+  let sort = $state(saved.sort);
+  let perPage = $state(saved.perPage);
+  let page = $state(saved.page);
 
-  let categories = $state<ForgeCategory[]>([]);
-  let sptVersions = $state<ForgeSptVersion[]>([]);
-  let items = $state<ForgeModSummary[]>([]);
-  let addons = $state<ForgeAddonSummary[]>([]);
-  let total = $state(0);
-  let lastPage = $state(1);
-  let fromCache = $state(false);
+  let categories = $state<ForgeCategory[]>(saved.categories);
+  let sptVersions = $state<ForgeSptVersion[]>(saved.sptVersions);
+  let items = $state<ForgeModSummary[]>(saved.items);
+  let addons = $state<ForgeAddonSummary[]>(saved.addons);
+  let total = $state(saved.total);
+  let lastPage = $state(saved.lastPage);
+  let fromCache = $state(saved.fromCache);
   let loading = $state(false);
   let loadingMore = $state(false);
   let errorMsg = $state<string | null>(null);
-  let booted = $state(false);
-  let brokenThumbs = $state<Record<string, boolean>>({});
+  let brokenThumbs = $state<Record<string, boolean>>({ ...saved.brokenThumbs });
   let scrollEl = $state<HTMLDivElement | null>(null);
   let sentinelEl = $state<HTMLDivElement | null>(null);
-  let showTopBtn = $state(false);
+  let showTopBtn = $state(saved.scrollTop > 520);
+  let restoredScroll = false;
 
   const installedIds = $derived(
     new Set(
@@ -72,20 +127,80 @@
 
   const minorVer = $derived(minorBranch(sptVersion));
 
+  const sortedCategories = $derived.by(() => {
+    const locale = lang === "ru" ? "ru" : "en";
+    return [...categories]
+      .map((cat) => ({ cat, label: categoryLabel(cat, lang) }))
+      .sort((a, b) => a.label.localeCompare(b.label, locale));
+  });
+
+  function persistState() {
+    saved.catalogTab = catalogTab;
+    saved.query = query;
+    saved.selectedSpt = selectedSpt;
+    saved.categoryId = categoryId;
+    saved.fikaOnly = fikaOnly;
+    saved.sort = sort;
+    saved.perPage = perPage;
+    saved.page = page;
+    saved.categories = categories;
+    saved.sptVersions = sptVersions;
+    saved.items = items;
+    saved.addons = addons;
+    saved.total = total;
+    saved.lastPage = lastPage;
+    saved.fromCache = fromCache;
+    saved.brokenThumbs = brokenThumbs;
+    if (scrollEl) {
+      saved.scrollTop = scrollEl.scrollTop;
+    }
+  }
+
   $effect(() => {
-    if (!booted) {
-      booted = true;
+    if (!saved.booted) {
+      saved.booted = true;
+      saved.lastDefaultFikaOnly = defaultFikaOnly;
       fikaOnly = defaultFikaOnly;
       selectedSpt = minorVer ?? "all";
+      saved.fikaOnly = fikaOnly;
+      saved.selectedSpt = selectedSpt;
       Promise.all([
         api.getForgeCategories().catch(() => []),
         api.getSptVersions().catch(() => []),
       ]).then(([cats, vers]) => {
         categories = cats;
         sptVersions = vers;
+        persistState();
       });
       loadPage(1);
+      return;
     }
+
+    if (defaultFikaOnly !== saved.lastDefaultFikaOnly) {
+      saved.lastDefaultFikaOnly = defaultFikaOnly;
+      fikaOnly = defaultFikaOnly;
+      saved.fikaOnly = fikaOnly;
+      loadPage(1);
+      return;
+    }
+
+    if (!restoredScroll && scrollEl && (items.length > 0 || addons.length > 0)) {
+      restoredScroll = true;
+      const target = saved.scrollTop;
+      requestAnimationFrame(() => {
+        if (scrollEl) {
+          scrollEl.scrollTop = target;
+          showTopBtn = target > 520;
+        }
+      });
+    }
+  });
+
+  // Persist current filter draft whenever user edits inputs or navigates away.
+  $effect(() => {
+    return () => {
+      persistState();
+    };
   });
 
   async function loadPage(targetPage: number, append = false) {
@@ -95,7 +210,9 @@
     } else {
       loading = true;
       errorMsg = null;
+      saved.scrollTop = 0;
       if (scrollEl) scrollEl.scrollTop = 0;
+      showTopBtn = false;
     }
     try {
       if (catalogTab === "addons") {
@@ -138,11 +255,13 @@
         total = res.total;
         fromCache = res.fromCache;
       }
+      persistState();
     } catch (e) {
       if (!append) {
         errorMsg = translateError(lang, e);
         items = [];
         addons = [];
+        persistState();
       }
     } finally {
       loading = false;
@@ -167,7 +286,9 @@
   });
 
   function onScroll() {
-    showTopBtn = (scrollEl?.scrollTop ?? 0) > 520;
+    const top = scrollEl?.scrollTop ?? 0;
+    saved.scrollTop = top;
+    showTopBtn = top > 520;
   }
 
   function scrollToTop() {
@@ -185,6 +306,16 @@
     e.preventDefault();
     loadPage(1);
   }
+
+  function openMod(modId: number) {
+    persistState();
+    onSelectMod(modId);
+  }
+
+  function openAddon(addonId: number) {
+    persistState();
+    onSelectAddon(addonId);
+  }
 </script>
 
 <div class="page">
@@ -198,73 +329,73 @@
         {dict.discover.tabAddons}
       </button>
     </div>
+    {#if catalogTab === "mods" && fikaOnly}
+      <span class="tag tag-info">{dict.discover.fikaFilterActive}</span>
+    {/if}
     {#if total > 0 && !loading}
       <span class="total-label tabular">{formatNumber(total)}</span>
     {/if}
   </header>
 
   <form class="filters" onsubmit={handleSearch}>
-    <div class="search-wrap">
-      <Search size={15} />
-      <input
-        class="field search-input"
-        type="text"
-        bind:value={query}
-        placeholder={dict.discover.searchPlaceholder}
-      />
+    <div class="search-group">
+      <div class="search-wrap">
+        <Search size={15} />
+        <input
+          class="field search-input"
+          type="text"
+          bind:value={query}
+          oninput={() => (saved.query = query)}
+          placeholder={dict.discover.searchPlaceholder}
+        />
+      </div>
+      <button class="btn btn-secondary search-submit" type="submit">{dict.discover.searchBtn}</button>
     </div>
 
-    {#if catalogTab === "mods"}
-      <select class="field" bind:value={selectedSpt} onchange={() => loadPage(1)}>
-        <option value="all">{dict.discover.sptAll}</option>
-        {#if minorVer}
-          <option value={minorVer}>{dict.discover.sptMinor} {minorVer}</option>
-        {/if}
-        {#if sptVersion}
-          <option value={sptVersion}>{dict.discover.sptExact} {sptVersion}</option>
-        {/if}
-        {#each sptVersions.slice(0, 12) as v (v.id)}
-          {#if v.version !== sptVersion}
-            <option value={v.version}>{v.version}</option>
-          {/if}
-        {/each}
-      </select>
-
-      <select class="field" bind:value={categoryId} onchange={() => loadPage(1)}>
-        <option value={0}>{dict.discover.categoryAll}</option>
-        {#each categories as cat (cat.id)}
-          <option value={cat.id}>{cat.title}</option>
-        {/each}
-      </select>
-    {/if}
-
-    <select class="field" bind:value={sort} onchange={() => loadPage(1)}>
-      <option value="-downloads">{dict.discover.sortDownloads}</option>
-      <option value="-updated_at">{dict.discover.sortUpdated}</option>
-      <option value="-published_at">{dict.discover.sortPublished}</option>
+    <div class="filter-controls">
       {#if catalogTab === "mods"}
-        <option value="-endorsements_count">{dict.discover.sortEndorsements}</option>
+        <select class="field" bind:value={selectedSpt} onchange={() => loadPage(1)}>
+          <option value="all">{dict.discover.sptAll}</option>
+          {#if minorVer}
+            <option value={minorVer}>{dict.discover.sptMinor} {minorVer}</option>
+          {/if}
+          {#if sptVersion}
+            <option value={sptVersion}>{dict.discover.sptExact} {sptVersion}</option>
+          {/if}
+          {#each sptVersions.slice(0, 12) as v (v.id)}
+            {#if v.version !== sptVersion}
+              <option value={v.version}>{v.version}</option>
+            {/if}
+          {/each}
+        </select>
+
+        <select class="field" bind:value={categoryId} onchange={() => loadPage(1)}>
+          <option value={0}>{dict.discover.categoryAll}</option>
+          {#each sortedCategories as { cat, label } (cat.id)}
+            <option value={cat.id}>{label}</option>
+          {/each}
+        </select>
       {/if}
-    </select>
 
-    <select
-      class="field tabular"
-      aria-label={dict.discover.perPageLabel}
-      bind:value={perPage}
-      onchange={() => loadPage(1)}
-    >
-      <option value={25}>25</option>
-      <option value={50}>50</option>
-    </select>
+      <select class="field" bind:value={sort} onchange={() => loadPage(1)}>
+        <option value="-downloads">{dict.discover.sortDownloads}</option>
+        <option value="-updated_at">{dict.discover.sortUpdated}</option>
+        <option value="-published_at">{dict.discover.sortPublished}</option>
+        {#if catalogTab === "mods"}
+          <option value="-endorsements_count">{dict.discover.sortEndorsements}</option>
+        {/if}
+      </select>
 
-    {#if catalogTab === "mods"}
-      <label class="fika-toggle">
-        <input type="checkbox" bind:checked={fikaOnly} onchange={() => loadPage(1)} />
-        <span>{dict.discover.fikaOnly}</span>
-      </label>
-    {/if}
-
-    <button class="btn btn-secondary" type="submit">{dict.discover.searchBtn}</button>
+      <select
+        class="field tabular"
+        aria-label={dict.discover.perPageLabel}
+        bind:value={perPage}
+        onchange={() => loadPage(1)}
+      >
+        <option value={25}>25</option>
+        <option value={50}>50</option>
+      </select>
+    </div>
   </form>
 
   {#if fromCache}
@@ -301,31 +432,42 @@
     {:else if catalogTab === "addons"}
       <div class="grid">
         {#each addons as addon (addon.id)}
-          <button class="card" onclick={() => onSelectAddon(addon.id)}>
-            <div class="card-media">
-              {#if addon.thumbnail && !brokenThumbs[`a-${addon.id}`]}
-                <img
-                  src={proxyForgeImg(addon.thumbnail)}
-                  alt=""
-                  loading="lazy"
-                  referrerpolicy="no-referrer"
-                  onerror={() => (brokenThumbs[`a-${addon.id}`] = true)}
-                />
-              {:else}
-                <div class="media-empty"><Package size={24} /></div>
-              {/if}
-              {#if installedAddonIds.has(addon.id)}
-                <span class="corner-tag tag tag-live">{dict.discover.installedTag}</span>
-              {/if}
-            </div>
-
-            <div class="card-body">
-              <div class="card-title">{addon.name}</div>
-              <div class="card-author">
-                {addon.ownerName}{#if addon.parentModName} ({addon.parentModName}){/if}
+          {@const isInstalled = installedAddonIds.has(addon.id)}
+          {@const busyKey = `addon:${addon.id}`}
+          {@const isBusy = quickInstallingKey === busyKey}
+          <article class="card">
+            <button type="button" class="card-open" onclick={() => openAddon(addon.id)}>
+              <div class="card-media">
+                {#if addon.thumbnail && !brokenThumbs[`a-${addon.id}`]}
+                  <img
+                    src={proxyForgeImg(addon.thumbnail)}
+                    alt=""
+                    loading="lazy"
+                    referrerpolicy="no-referrer"
+                    onerror={() => {
+                      brokenThumbs[`a-${addon.id}`] = true;
+                      saved.brokenThumbs = brokenThumbs;
+                    }}
+                  />
+                {:else}
+                  <div class="media-empty"><Package size={24} /></div>
+                {/if}
+                {#if isInstalled}
+                  <span class="corner-tag tag tag-live">{dict.discover.installedTag}</span>
+                {/if}
               </div>
-              <p class="card-teaser">{addon.teaser ?? ""}</p>
-              <div class="card-foot">
+
+              <div class="card-main">
+                <div class="card-title">{addon.name}</div>
+                <div class="card-author">
+                  {addon.ownerName}{#if addon.parentModName} ({addon.parentModName}){/if}
+                </div>
+                <p class="card-teaser">{addon.teaser ?? ""}</p>
+              </div>
+            </button>
+
+            <div class="card-foot">
+              <div class="foot-left">
                 <span class="dl tabular">
                   <Download size={12} />
                   {formatNumber(addon.downloads)}
@@ -337,8 +479,31 @@
                   {/if}
                 </div>
               </div>
+
+              {#if addon.latestVersion}
+                <button
+                  type="button"
+                  class="mini-install"
+                  class:installed={isInstalled}
+                  disabled={quickInstallingKey !== null}
+                  title={isInstalled ? dict.detail.reinstall : dict.discover.quickInstall}
+                  aria-label={`${isInstalled ? dict.detail.reinstall : dict.discover.quickInstall} ${addon.name}`}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onQuickInstallAddon(addon.id, addon.latestVersion!.id);
+                  }}
+                >
+                  {#if isBusy}
+                    <Loader2 size={13} class="spin" />
+                  {:else if isInstalled}
+                    <Check size={13} />
+                  {:else}
+                    <Download size={13} />
+                  {/if}
+                </button>
+              {/if}
             </div>
-          </button>
+          </article>
         {/each}
       </div>
 
@@ -359,29 +524,40 @@
     {:else}
       <div class="grid">
         {#each items as mod (mod.id)}
-          <button class="card" onclick={() => onSelectMod(mod.id)}>
-            <div class="card-media">
-              {#if mod.thumbnail && !brokenThumbs[`m-${mod.id}`]}
-                <img
-                  src={proxyForgeImg(mod.thumbnail)}
-                  alt=""
-                  loading="lazy"
-                  referrerpolicy="no-referrer"
-                  onerror={() => (brokenThumbs[`m-${mod.id}`] = true)}
-                />
-              {:else}
-                <div class="media-empty"><Package size={24} /></div>
-              {/if}
-              {#if installedIds.has(mod.id)}
-                <span class="corner-tag tag tag-live">{dict.discover.installedTag}</span>
-              {/if}
-            </div>
+          {@const isInstalled = installedIds.has(mod.id)}
+          {@const busyKey = `mod:${mod.id}`}
+          {@const isBusy = quickInstallingKey === busyKey}
+          <article class="card">
+            <button type="button" class="card-open" onclick={() => openMod(mod.id)}>
+              <div class="card-media">
+                {#if mod.thumbnail && !brokenThumbs[`m-${mod.id}`]}
+                  <img
+                    src={proxyForgeImg(mod.thumbnail)}
+                    alt=""
+                    loading="lazy"
+                    referrerpolicy="no-referrer"
+                    onerror={() => {
+                      brokenThumbs[`m-${mod.id}`] = true;
+                      saved.brokenThumbs = brokenThumbs;
+                    }}
+                  />
+                {:else}
+                  <div class="media-empty"><Package size={24} /></div>
+                {/if}
+                {#if isInstalled}
+                  <span class="corner-tag tag tag-live">{dict.discover.installedTag}</span>
+                {/if}
+              </div>
 
-            <div class="card-body">
-              <div class="card-title">{mod.name}</div>
-              <div class="card-author">{mod.ownerName}</div>
-              <p class="card-teaser">{mod.teaser ?? ""}</p>
-              <div class="card-foot">
+              <div class="card-main">
+                <div class="card-title">{mod.name}</div>
+                <div class="card-author">{mod.ownerName}</div>
+                <p class="card-teaser">{mod.teaser ?? ""}</p>
+              </div>
+            </button>
+
+            <div class="card-foot">
+              <div class="foot-left">
                 <span class="dl tabular">
                   <Download size={12} />
                   {formatNumber(mod.downloads)}
@@ -395,8 +571,31 @@
                   {/if}
                 </div>
               </div>
+
+              {#if mod.latestVersion}
+                <button
+                  type="button"
+                  class="mini-install"
+                  class:installed={isInstalled}
+                  disabled={quickInstallingKey !== null}
+                  title={isInstalled ? dict.detail.reinstall : dict.discover.quickInstall}
+                  aria-label={`${isInstalled ? dict.detail.reinstall : dict.discover.quickInstall} ${mod.name}`}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onQuickInstallMod(mod.id, mod.latestVersion!.id);
+                  }}
+                >
+                  {#if isBusy}
+                    <Loader2 size={13} class="spin" />
+                  {:else if isInstalled}
+                    <Check size={13} />
+                  {:else}
+                    <Download size={13} />
+                  {/if}
+                </button>
+              {/if}
             </div>
-          </button>
+          </article>
         {/each}
       </div>
 
@@ -427,6 +626,7 @@
 
 <style>
   .page {
+    position: relative;
     height: 100%;
     display: flex;
     flex-direction: column;
@@ -438,6 +638,7 @@
     align-items: center;
     gap: 14px;
     padding: 20px 26px 12px;
+    flex-wrap: wrap;
   }
 
   .cat-seg {
@@ -481,12 +682,20 @@
     align-items: center;
   }
 
+  .search-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 300px;
+    min-width: 240px;
+  }
+
   .search-wrap {
     position: relative;
     display: flex;
     align-items: center;
     flex: 1;
-    min-width: 220px;
+    min-width: 0;
     color: var(--ink-muted);
   }
 
@@ -501,21 +710,15 @@
     padding-left: 32px;
   }
 
-  .fika-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12.5px;
-    color: var(--ink-secondary);
-    padding: 0 6px;
-    cursor: pointer;
-    white-space: nowrap;
+  .search-submit {
+    flex-shrink: 0;
   }
 
-  .fika-toggle input {
-    accent-color: var(--status-info);
-    width: 14px;
-    height: 14px;
+  .filter-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
   }
 
   .cache-banner {
@@ -546,7 +749,6 @@
   .card {
     display: flex;
     flex-direction: column;
-    text-align: left;
     background: var(--surface-plate);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
@@ -561,13 +763,22 @@
     }
   }
 
-  .card:active {
-    transform: scale(0.985);
+  .card-open {
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    flex: 1;
+    width: 100%;
+  }
+
+  .card-open:active {
+    opacity: 0.9;
   }
 
   .card-media {
     position: relative;
     aspect-ratio: 16 / 10;
+    width: 100%;
     background: #121513;
     border-bottom: 1px solid var(--border-subtle);
     display: flex;
@@ -602,8 +813,8 @@
     right: 8px;
   }
 
-  .card-body {
-    padding: 12px 13px;
+  .card-main {
+    padding: 12px 13px 6px;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -628,7 +839,7 @@
   }
 
   .card-teaser {
-    margin: 4px 0 8px;
+    margin: 4px 0 4px;
     font-size: 12.5px;
     line-height: 1.42;
     color: var(--ink-secondary);
@@ -645,7 +856,17 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    padding: 6px 13px 11px;
     margin-top: auto;
+  }
+
+  .foot-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
   }
 
   .dl {
@@ -654,12 +875,65 @@
     gap: 4px;
     font-size: 12px;
     color: var(--ink-muted);
+    flex-shrink: 0;
   }
 
   .foot-tags {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .mini-install {
+    width: 28px;
+    height: 26px;
+    flex-shrink: 0;
+    border-radius: var(--radius-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid rgba(214, 158, 74, 0.42);
+    background: var(--accent-soft);
+    color: var(--accent);
+    transition: background-color 140ms ease, border-color 140ms ease, transform 120ms var(--ease-out), color 140ms ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .mini-install:hover:not(:disabled) {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+  }
+
+  .mini-install:active:not(:disabled) {
+    transform: scale(0.93);
+  }
+
+  .mini-install.installed {
+    border-color: rgba(111, 174, 126, 0.38);
+    background: var(--status-live-soft);
+    color: #96cf9f;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .mini-install.installed:hover:not(:disabled) {
+      border-color: rgba(111, 174, 126, 0.65);
+      background: rgba(111, 174, 126, 0.25);
+      color: #c2e8c8;
+    }
+  }
+
+  :global(.spin) {
+    animation: spin 0.9s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .scroll-footer {
@@ -681,10 +955,6 @@
     bottom: 22px;
     z-index: 20;
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
-  }
-
-  .page {
-    position: relative;
   }
 
   .skeleton {

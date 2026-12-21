@@ -764,17 +764,51 @@ pub fn save_profile(
     state: State<'_, AppState>,
     name: String,
     description: Option<String>,
+    mod_ids: Option<Vec<String>>,
 ) -> AppResult<ModProfile> {
-    let enabled_ids: Vec<String> = state
+    let is_snapshot = mod_ids.is_none();
+    let installed = state.db.list_mods()?;
+    let enabled_ids: Vec<String> = match mod_ids {
+        Some(requested) => {
+            let valid: HashSet<String> = installed.into_iter().map(|m| m.id).collect();
+            let mut seen = HashSet::new();
+            requested
+                .into_iter()
+                .filter(|id| valid.contains(id) && seen.insert(id.clone()))
+                .collect()
+        }
+        None => installed
+            .into_iter()
+            .filter(|m| m.enabled)
+            .map(|m| m.id)
+            .collect(),
+    };
+    let saved = state
         .db
-        .list_mods()?
+        .save_profile(&name, description.as_deref(), &enabled_ids)?;
+    if is_snapshot {
+        state.db.set_active_profile_id(Some(saved.id))?;
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn update_profile(
+    state: State<'_, AppState>,
+    profile_id: i64,
+    name: String,
+    description: Option<String>,
+    mod_ids: Vec<String>,
+) -> AppResult<ModProfile> {
+    let valid: HashSet<String> = state.db.list_mods()?.into_iter().map(|m| m.id).collect();
+    let mut seen = HashSet::new();
+    let clean_ids: Vec<String> = mod_ids
         .into_iter()
-        .filter(|m| m.enabled)
-        .map(|m| m.id)
+        .filter(|id| valid.contains(id) && seen.insert(id.clone()))
         .collect();
     state
         .db
-        .save_profile(&name, description.as_deref(), &enabled_ids)
+        .update_profile(profile_id, &name, description.as_deref(), &clean_ids)
 }
 
 #[tauri::command]
@@ -795,19 +829,25 @@ pub fn apply_profile(
         .list_profiles()?
         .into_iter()
         .find(|p| p.id == profile_id)
-        .ok_or_else(|| AppError::coded("NOT_FOUND", "Profile not found."))?;
+        .ok_or_else(|| AppError::coded("NOT_FOUND", "Build not found."))?;
     let target: HashSet<String> = profile.enabled_mod_ids.into_iter().collect();
     let mods = state.db.list_mods()?;
+    let installed_ids: HashSet<String> = mods.iter().map(|m| m.id.clone()).collect();
+    let missing_count = target.iter().filter(|id| !installed_ids.contains(*id)).count();
 
     let mut disabled_count = 0usize;
     let mut enabled_count = 0usize;
+    let mut moved_files = 0usize;
     let mut errors = Vec::new();
 
-    // Disable first so files vacate paths before enabling mods in the target profile.
+    // Disable first so files vacate paths before enabling mods in the target build.
     for m in &mods {
         if m.enabled && !target.contains(&m.id) {
             match toggle_mod(&state.db, &root, &m.id, false) {
-                Ok(_) => disabled_count += 1,
+                Ok(res) => {
+                    disabled_count += 1;
+                    moved_files += res.moved_files;
+                }
                 Err(e) => errors.push(format!("{}: {e}", m.name)),
             }
         }
@@ -815,16 +855,26 @@ pub fn apply_profile(
     for m in &mods {
         if !m.enabled && target.contains(&m.id) {
             match toggle_mod(&state.db, &root, &m.id, true) {
-                Ok(_) => enabled_count += 1,
+                Ok(res) => {
+                    enabled_count += 1;
+                    moved_files += res.moved_files;
+                }
                 Err(e) => errors.push(format!("{}: {e}", m.name)),
             }
         }
     }
 
+    if errors.is_empty() {
+        state.db.set_active_profile_id(Some(profile.id))?;
+    }
+
     Ok(ProfileSwitchResult {
+        profile_id: profile.id,
         profile_name: profile.name,
         enabled_count,
         disabled_count,
+        moved_files,
+        missing_count,
         errors,
     })
 }

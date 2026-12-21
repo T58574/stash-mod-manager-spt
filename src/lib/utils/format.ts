@@ -65,3 +65,43 @@ export function pluralFiles(count: number, lang: string): string {
   if (mod10 >= 2 && mod10 <= 4) return `${count} файла`;
   return `${count} файлов`;
 }
+
+const RU_CATEGORY_LABELS: Record<string, string> = {
+  audio: "Аудио",
+  bots: "Боты",
+  clothing: "Одежда",
+  equipment: "Снаряжение",
+  hideout: "Убежище",
+  items: "Предметы",
+  locales: "Локализация",
+  locations: "Локации",
+  models: "Модели",
+  other: "Прочее",
+  overhauls: "Переработки",
+  quests: "Квесты",
+  retextures: "Ретекстуры",
+  scripting: "Скрипты",
+  tools: "Инструменты",
+  traders: "Торговцы",
+  ui: "Интерфейс",
+  weapons: "Оружие",
+  ammo: "Патроны",
+  ammunition: "Патроны",
+  gameplay: "Геймплей",
+  misc: "Разное",
+  maps: "Карты",
+  gear: "Экипировка",
+};
+
+export function categoryLabel(
+  cat: { slug?: string | null; title: string },
+  lang: string
+): string {
+  if (lang !== "ru") return cat.title;
+  const slugKey = cat.slug?.trim().toLowerCase() ?? "";
+  if (slugKey && RU_CATEGORY_LABELS[slugKey]) {
+    return RU_CATEGORY_LABELS[slugKey];
+  }
+  const titleKey = cat.title.trim().toLowerCase();
+  return RU_CATEGORY_LABELS[titleKey] ?? cat.title;
+}

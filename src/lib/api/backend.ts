@@ -7,6 +7,7 @@ export interface AppSettings {
   fikaOnly: boolean;
   keepArchiveBackups: boolean;
   onboardingDone: boolean;
+  activeProfileId?: number | null;
 }
 
 export interface SptInspection {
@@ -344,9 +345,12 @@ export interface ModProfile {
 }
 
 export interface ProfileSwitchResult {
+  profileId: number;
   profileName: string;
   enabledCount: number;
   disabledCount: number;
+  movedFiles: number;
+  missingCount: number;
   errors: string[];
 }
 
@@ -528,8 +532,10 @@ export const api = {
   ) => invoke<void>("open_folder", { target, sourceId }),
   relinkLocalMod: (modId: string) => invoke<RelinkModResult>("relink_local_mod", { modId }),
   listProfiles: () => invoke<ModProfile[]>("list_profiles"),
-  saveProfile: (name: string, description?: string) =>
-    invoke<ModProfile>("save_profile", { name, description }),
+  saveProfile: (name: string, description?: string, modIds?: string[]) =>
+    invoke<ModProfile>("save_profile", { name, description, modIds }),
+  updateProfile: (profileId: number, name: string, description: string | undefined, modIds: string[]) =>
+    invoke<ModProfile>("update_profile", { profileId, name, description, modIds }),
   deleteProfile: (profileId: number) => invoke<void>("delete_profile", { profileId }),
   applyProfile: (profileId: number) => invoke<ProfileSwitchResult>("apply_profile", { profileId }),
   exportModlist: (destPath: string) => invoke<number>("export_modlist", { destPath }),

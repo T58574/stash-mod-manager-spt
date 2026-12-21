@@ -10,10 +10,13 @@
     Link2,
     Download,
     Upload,
-    Bookmark,
+    Layers,
     Pencil,
     PackagePlus,
     FolderSearch,
+    SlidersHorizontal,
+    Check,
+    Save,
     X,
   } from "@lucide/svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
@@ -28,16 +31,20 @@
   import type { Dict } from "../i18n/en";
   import { formatBytes, isSafeHttpUrl, pluralFiles, proxyForgeImg } from "../utils/format";
 
-  type FilterKey = "all" | "enabled" | "disabled" | "conflicts";
+  type FilterKey = "all" | "enabled" | "disabled" | "build" | "conflicts";
 
   let {
     dict,
     lang,
     mods,
     profiles,
+    activeProfileId,
+    selectedProfileId,
     conflicts,
     running,
     busyModId,
+    buildBusy,
+    onSelectProfile,
     onPickZip,
     onOpenDiscover,
     onOpenForgeMod,
@@ -49,6 +56,7 @@
     onRelinkMod,
     onSetVersion,
     onSaveProfile,
+    onUpdateProfile,
     onApplyProfile,
     onDeleteProfile,
     onExportModlist,
@@ -61,9 +69,13 @@
     lang: string;
     mods: InstalledMod[];
     profiles: ModProfile[];
+    activeProfileId: number | null;
+    selectedProfileId: number;
     conflicts: ConflictEntry[];
     running: RunningProcesses;
     busyModId: string | null;
+    buildBusy: boolean;
+    onSelectProfile: (profileId: number) => void;
     onPickZip: () => void;
     onOpenDiscover: () => void;
     onOpenForgeMod: (forgeId: number) => void;
@@ -74,7 +86,8 @@
     onRemoveMod: (modId: string, removeConfigs: boolean) => void;
     onRelinkMod: (modId: string) => void;
     onSetVersion: (modId: string, version: string) => Promise<void>;
-    onSaveProfile: (name: string) => Promise<void>;
+    onSaveProfile: (name: string, description: string | undefined, modIds: string[], applyAfter: boolean) => Promise<void>;
+    onUpdateProfile: (profileId: number, name: string, description: string | undefined, modIds: string[], applyAfter: boolean) => Promise<void>;
     onApplyProfile: (profileId: number) => Promise<void>;
     onDeleteProfile: (profileId: number) => Promise<void>;
     onExportModlist: () => void;
@@ -86,9 +99,15 @@
 
   let search = $state("");
   let filter = $state<FilterKey>("all");
-  let selectedProfileId = $state(0);
-  let showSaveProfile = $state(false);
-  let profileName = $state("");
+
+  // Build editor modal state
+  let buildModalMode = $state<"create" | "edit" | null>(null);
+  let buildEditId = $state<number | null>(null);
+  let buildDraftName = $state("");
+  let buildDraftDesc = $state("");
+  let buildDraftSearch = $state("");
+  let buildDraftMods = $state<Record<string, boolean>>({});
+  let buildSaving = $state(false);
 
   let disablePrompt = $state<{ mod: InstalledMod; dependents: string[] } | null>(null);
   let removePrompt = $state<InstalledMod | null>(null);
@@ -113,11 +132,55 @@
   );
   const anyRunning = $derived(running.server || running.launcher || running.game);
 
+  const installedIdSet = $derived(new Set(mods.map((m) => m.id)));
+  const selectedProfile = $derived(
+    profiles.find((p) => p.id === selectedProfileId) ?? null
+  );
+  const selectedBuildSet = $derived(
+    new Set(selectedProfile?.enabledModIds ?? [])
+  );
+
+  const selectedBuildStats = $derived.by(() => {
+    if (!selectedProfile) return null;
+    const installedInBuild = selectedProfile.enabledModIds.filter((id) => installedIdSet.has(id));
+    const missing = selectedProfile.enabledModIds.length - installedInBuild.length;
+    const buildSet = new Set(installedInBuild);
+    const toEnable = mods.filter((m) => buildSet.has(m.id) && !m.enabled).length;
+    const toDisable = mods.filter((m) => !buildSet.has(m.id) && m.enabled).length;
+    const exactMatch = toEnable === 0 && toDisable === 0;
+    const isActive = activeProfileId === selectedProfile.id;
+    return {
+      installedCount: installedInBuild.length,
+      totalSaved: selectedProfile.enabledModIds.length,
+      missing,
+      toEnable,
+      toDisable,
+      hasDiff: !exactMatch,
+      isActive,
+    };
+  });
+
+  const buildDraftSelectedIds = $derived(
+    mods.filter((m) => buildDraftMods[m.id]).map((m) => m.id)
+  );
+
+  const buildModalFilteredMods = $derived.by(() => {
+    const q = buildDraftSearch.trim().toLowerCase();
+    if (!q) return mods;
+    return mods.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        (m.author?.toLowerCase().includes(q) ?? false) ||
+        (m.slug?.toLowerCase().includes(q) ?? false)
+    );
+  });
+
   const filteredMods = $derived.by(() => {
     const q = search.trim().toLowerCase();
     return mods.filter((m) => {
       if (filter === "enabled" && !m.enabled) return false;
       if (filter === "disabled" && m.enabled) return false;
+      if (filter === "build" && selectedProfile && !selectedBuildSet.has(m.id)) return false;
       if (filter === "conflicts" && m.conflicts.length === 0) return false;
       if (!q) return true;
       return (
@@ -128,12 +191,91 @@
     });
   });
 
+  $effect(() => {
+    if (filter === "build" && !selectedProfile) {
+      filter = "all";
+    }
+  });
+
   function layerLabel(layer: string): string {
     if (layer === "patcher") return dict.library.layerPatcher;
     if (layer === "plugin") return dict.library.layerPlugin;
     if (layer === "server") return dict.library.layerServer;
     if (layer === "config") return dict.library.layerConfig;
     return dict.library.layerOther;
+  }
+
+  function buildOptionLabel(p: ModProfile): string {
+    const present = p.enabledModIds.filter((id) => installedIdSet.has(id)).length;
+    const count =
+      present === p.enabledModIds.length ? `${present}` : `${present}/${p.enabledModIds.length}`;
+    const star = activeProfileId === p.id ? "● " : "";
+    return `${star}${p.name} (${count})`;
+  }
+
+  function openCreateBuild() {
+    buildModalMode = "create";
+    buildEditId = null;
+    buildDraftName = "";
+    buildDraftDesc = "";
+    buildDraftSearch = "";
+    const map: Record<string, boolean> = {};
+    for (const m of mods) map[m.id] = m.enabled;
+    buildDraftMods = map;
+  }
+
+  function openEditBuild(p: ModProfile) {
+    buildModalMode = "edit";
+    buildEditId = p.id;
+    buildDraftName = p.name;
+    buildDraftDesc = p.description ?? "";
+    buildDraftSearch = "";
+    const set = new Set(p.enabledModIds);
+    const map: Record<string, boolean> = {};
+    for (const m of mods) map[m.id] = set.has(m.id);
+    buildDraftMods = map;
+  }
+
+  function setAllBuildDraft(val: boolean) {
+    const map: Record<string, boolean> = {};
+    for (const m of mods) map[m.id] = val;
+    buildDraftMods = map;
+  }
+
+  function copyCurrentEnabledToDraft() {
+    const map: Record<string, boolean> = {};
+    for (const m of mods) map[m.id] = m.enabled;
+    buildDraftMods = map;
+  }
+
+  async function submitBuildModal(applyAfter: boolean) {
+    const name = buildDraftName.trim();
+    if (!name || buildSaving) return;
+    const desc = buildDraftDesc.trim() || undefined;
+    const ids = buildDraftSelectedIds;
+    buildSaving = true;
+    try {
+      if (buildModalMode === "edit" && buildEditId !== null) {
+        await onUpdateProfile(buildEditId, name, desc, ids, applyAfter);
+      } else {
+        await onSaveProfile(name, desc, ids, applyAfter);
+      }
+      buildModalMode = null;
+    } finally {
+      buildSaving = false;
+    }
+  }
+
+  async function quickOverwriteSelectedBuild() {
+    if (!selectedProfile || buildBusy) return;
+    const enabledIds = mods.filter((m) => m.enabled).map((m) => m.id);
+    await onUpdateProfile(
+      selectedProfile.id,
+      selectedProfile.name,
+      selectedProfile.description ?? undefined,
+      enabledIds,
+      false
+    );
   }
 
   async function requestToggle(mod: InstalledMod) {
@@ -224,60 +366,88 @@
   </header>
 
   {#if mods.length > 0}
-    <div class="profile-bar">
+    <div class="build-bar">
       <span class="pf-label">
-        <Bookmark size={13} />
+        <Layers size={14} />
         {dict.library.profilesLabel}
       </span>
-      <select class="field pf-select" bind:value={selectedProfileId}>
+      <select
+        class="field pf-select"
+        value={selectedProfileId}
+        onchange={(e) => onSelectProfile(Number((e.currentTarget as HTMLSelectElement).value))}
+      >
         <option value={0}>{dict.library.profileNone}</option>
         {#each profiles as p (p.id)}
-          <option value={p.id}>{p.name} ({p.enabledModIds.length})</option>
+          <option value={p.id}>{buildOptionLabel(p)}</option>
         {/each}
       </select>
-      {#if selectedProfileId > 0}
-        <button class="btn btn-secondary btn-sm" onclick={() => onApplyProfile(selectedProfileId)}>
+
+      {#if selectedProfile && selectedBuildStats}
+        {#if selectedBuildStats.hasDiff}
+          <span class="tag tag-warn tabular" title={dict.library.profileDiffHint}>
+            {#if selectedBuildStats.toEnable > 0}+{selectedBuildStats.toEnable}{/if}
+            {#if selectedBuildStats.toEnable > 0 && selectedBuildStats.toDisable > 0} / {/if}
+            {#if selectedBuildStats.toDisable > 0}−{selectedBuildStats.toDisable}{/if}
+          </span>
+        {:else if selectedBuildStats.isActive}
+          <span class="tag tag-live">
+            <Check size={11} />
+            {dict.library.profileActive}
+          </span>
+        {/if}
+
+        {#if selectedBuildStats.missing > 0}
+          <span class="tag tag-fault tabular">
+            {dict.library.profileMissingHint}: {selectedBuildStats.missing}
+          </span>
+        {/if}
+
+        <button
+          class="btn btn-sm"
+          class:btn-primary={selectedBuildStats.hasDiff || !selectedBuildStats.isActive}
+          class:btn-secondary={!selectedBuildStats.hasDiff && selectedBuildStats.isActive}
+          disabled={buildBusy || (!selectedBuildStats.hasDiff && selectedBuildStats.isActive)}
+          onclick={() => onApplyProfile(selectedProfile.id)}
+        >
           {dict.library.applyProfile}
         </button>
+
+        {#if selectedBuildStats.hasDiff}
+          <button
+            class="btn btn-secondary btn-sm"
+            disabled={buildBusy}
+            onclick={quickOverwriteSelectedBuild}
+            title={dict.library.updateProfile}
+          >
+            <Save size={13} />
+            <span>{dict.library.updateProfile}</span>
+          </button>
+        {/if}
+
         <button
-          class="btn btn-ghost btn-icon"
+          class="btn btn-ghost btn-sm"
+          disabled={buildBusy}
+          onclick={() => openEditBuild(selectedProfile)}
+          title={dict.library.editProfile}
+        >
+          <SlidersHorizontal size={13} />
+          <span>{dict.library.editProfile}</span>
+        </button>
+
+        <button
+          class="btn btn-ghost btn-icon delete-btn"
           title={dict.library.deleteProfile}
-          onclick={async () => {
-            const id = selectedProfileId;
-            selectedProfileId = 0;
-            await onDeleteProfile(id);
-          }}
+          disabled={buildBusy}
+          onclick={() => onDeleteProfile(selectedProfile.id)}
         >
           <Trash2 size={14} />
         </button>
       {/if}
-      {#if showSaveProfile}
-        <form
-          class="pf-form"
-          onsubmit={async (e) => {
-            e.preventDefault();
-            if (!profileName.trim()) return;
-            await onSaveProfile(profileName.trim());
-            profileName = "";
-            showSaveProfile = false;
-          }}
-        >
-          <input
-            class="field pf-input"
-            bind:value={profileName}
-            placeholder={dict.library.profileNamePlaceholder}
-          />
-          <button class="btn btn-primary btn-sm" type="submit">OK</button>
-          <button class="btn btn-ghost btn-sm" type="button" onclick={() => (showSaveProfile = false)}>
-            {dict.library.cancel}
-          </button>
-        </form>
-      {:else}
-        <button class="btn btn-ghost btn-sm" onclick={() => (showSaveProfile = true)}>
-          <Plus size={13} />
-          <span>{dict.library.saveProfile}</span>
-        </button>
-      {/if}
+
+      <button class="btn btn-ghost btn-sm new-build-btn" disabled={buildBusy} onclick={openCreateBuild}>
+        <Plus size={13} />
+        <span>{dict.library.saveProfile}</span>
+      </button>
     </div>
   {/if}
 
@@ -335,17 +505,13 @@
           {dict.library.filterDisabled}
           <span class="tabular count">{mods.filter((m) => !m.enabled).length}</span>
         </button>
-        {#if incompatServerMods.length > 0}
-    <div class="banner banner-fault">
-      <AlertTriangle size={15} />
-      <span>
-        <strong class="tabular">{incompatServerMods.length}</strong>
-        {dict.library.incompatServerBanner}
-      </span>
-    </div>
-  {/if}
-
-  {#if activeConflicts.length > 0}
+        {#if selectedProfile && selectedBuildStats}
+          <button class="f-tab" class:active={filter === "build"} onclick={() => (filter = "build")}>
+            {dict.library.filterInBuild}
+            <span class="tabular count">{selectedBuildStats.installedCount}</span>
+          </button>
+        {/if}
+        {#if activeConflicts.length > 0}
           <button
             class="f-tab warn"
             class:active={filter === "conflicts"}
@@ -384,6 +550,7 @@
     {:else}
       <div class="manifest-list">
         {#each filteredMods as mod (mod.id)}
+          {@const inSelectedBuild = selectedProfile ? selectedBuildSet.has(mod.id) : false}
           <div class="manifest-row" class:disabled={!mod.enabled}>
             {#if mod.thumbnailUrl}
               <img class="row-thumb" src={proxyForgeImg(mod.thumbnailUrl)} alt="" loading="lazy" referrerpolicy="no-referrer" />
@@ -408,6 +575,9 @@
                   <span class="mod-title">{mod.name}</span>
                 {/if}
                 <span class="version-label tabular">{mod.version === "unknown" ? "v?" : `v${mod.version}`}</span>
+                {#if selectedProfile && inSelectedBuild && !mod.enabled}
+                  <span class="tag tag-warn">{dict.library.filterInBuild}</span>
+                {/if}
                 {#if mod.sptCompat === "incompatible" && mod.enabled}
                   <span class="tag tag-fault" title={mod.sptConstraint ?? ""}>
                     <AlertTriangle size={11} />
@@ -442,7 +612,7 @@
               {#if mod.source !== "forge" && mod.itemKind === "mod"}
                 <button
                   class="btn btn-secondary btn-sm"
-                  disabled={busyModId === mod.id}
+                  disabled={busyModId === mod.id || buildBusy}
                   onclick={() => onRelinkMod(mod.id)}
                   title={dict.library.relinkBtn}
                 >
@@ -479,7 +649,7 @@
               <button
                 class="btn btn-ghost btn-icon delete-btn"
                 title={dict.library.remove}
-                disabled={busyModId === mod.id}
+                disabled={busyModId === mod.id || buildBusy}
                 onclick={() => {
                   removeConfigs = false;
                   removePrompt = mod;
@@ -493,7 +663,7 @@
                 aria-checked={mod.enabled}
                 aria-label={mod.enabled ? dict.library.disable : dict.library.enable}
                 class="switch"
-                disabled={busyModId === mod.id}
+                disabled={busyModId === mod.id || buildBusy}
                 onclick={() => requestToggle(mod)}
               ></button>
             </div>
@@ -503,6 +673,108 @@
     {/if}
   </div>
 </div>
+
+{#if buildModalMode}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={() => !buildSaving && (buildModalMode = null)}>
+    <div class="modal-panel build-modal" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+      <div class="m-head">
+        <h3>{buildModalMode === "edit" ? dict.library.buildEditorEditTitle : dict.library.buildEditorNewTitle}</h3>
+        <button class="btn btn-ghost btn-icon" disabled={buildSaving} onclick={() => (buildModalMode = null)}>
+          <X size={16} />
+        </button>
+      </div>
+      <div class="m-body build-body">
+        <p class="build-hint">{dict.library.buildEditorEmptyHint}</p>
+        <div class="build-fields">
+          <label class="b-field">
+            <span>{dict.library.buildEditorNameLabel}</span>
+            <input
+              class="field"
+              bind:value={buildDraftName}
+              placeholder={dict.library.profileNamePlaceholder}
+              disabled={buildSaving}
+            />
+          </label>
+          <label class="b-field">
+            <span>{dict.library.buildEditorDescLabel}</span>
+            <input
+              class="field"
+              bind:value={buildDraftDesc}
+              placeholder={dict.library.buildEditorDescPlaceholder}
+              disabled={buildSaving}
+            />
+          </label>
+        </div>
+
+        <div class="build-mods-head">
+          <span class="b-label">
+            {dict.library.buildEditorModsLabel}
+            <strong class="tabular">({buildDraftSelectedIds.length} / {mods.length})</strong>
+          </span>
+          <div class="build-quick-btns">
+            <button type="button" class="btn btn-ghost btn-sm" onclick={copyCurrentEnabledToDraft}>
+              {dict.library.buildEditorUseCurrent}
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => setAllBuildDraft(true)}>
+              {dict.library.scanSelectAll}
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={() => setAllBuildDraft(false)}>
+              {dict.library.scanSelectNone}
+            </button>
+          </div>
+        </div>
+
+        <div class="search-wrap build-search">
+          <Search size={14} />
+          <input
+            class="field search-input"
+            type="text"
+            bind:value={buildDraftSearch}
+            placeholder={dict.library.buildEditorSearchPlaceholder}
+          />
+        </div>
+
+        <div class="build-mod-list">
+          {#each buildModalFilteredMods as m (m.id)}
+            <label class="build-mod-row">
+              <input type="checkbox" bind:checked={buildDraftMods[m.id]} disabled={buildSaving} />
+              <div class="bm-info">
+                <span class="bm-name">{m.name}</span>
+                <span class="bm-meta tabular">
+                  v{m.version}{#if m.author} · {m.author}{/if}
+                </span>
+              </div>
+              <span class="tag" class:tag-live={m.enabled}>
+                {m.enabled ? dict.library.filterEnabled : dict.library.filterDisabled}
+              </span>
+            </label>
+          {/each}
+        </div>
+      </div>
+      <div class="m-foot">
+        <button class="btn btn-secondary" disabled={buildSaving} onclick={() => (buildModalMode = null)}>
+          {dict.library.cancel}
+        </button>
+        <button
+          class="btn btn-secondary"
+          disabled={buildSaving || !buildDraftName.trim()}
+          onclick={() => submitBuildModal(false)}
+        >
+          {dict.library.buildEditorSaveOnly}
+        </button>
+        <button
+          class="btn btn-primary"
+          disabled={buildSaving || !buildDraftName.trim()}
+          onclick={() => submitBuildModal(true)}
+        >
+          {dict.library.buildEditorSaveApply}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 {#if disablePrompt}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -745,39 +1017,36 @@
     flex-wrap: wrap;
   }
 
-  .profile-bar {
+  .build-bar {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 0 26px 10px;
+    margin: 0 26px 12px;
+    padding: 8px 12px;
+    border-radius: var(--radius-md);
+    background: var(--surface-plate);
+    border: 1px solid var(--border-subtle);
     flex-wrap: wrap;
   }
 
   .pf-label {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     font-size: 12.5px;
-    color: var(--ink-muted);
+    font-weight: 500;
+    color: var(--ink-secondary);
   }
 
   .pf-select {
-    min-height: 28px;
-    height: 28px;
+    min-height: 30px;
+    height: 30px;
+    min-width: 190px;
     font-size: 12.5px;
   }
 
-  .pf-form {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .pf-input {
-    min-height: 28px;
-    height: 28px;
-    width: 190px;
-    font-size: 12.5px;
+  .new-build-btn {
+    margin-left: auto;
   }
 
   h1 {
@@ -850,6 +1119,7 @@
   .filter-tabs {
     display: flex;
     gap: 4px;
+    flex-wrap: wrap;
   }
 
   .f-tab {
@@ -957,6 +1227,7 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    flex-wrap: wrap;
   }
 
   .mod-title,
@@ -1009,6 +1280,115 @@
 
   .small-modal {
     max-width: 440px;
+  }
+
+  .build-modal {
+    max-width: 660px;
+  }
+
+  .build-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-height: 66vh;
+  }
+
+  .build-hint {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .build-fields {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .b-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+
+  .build-mods-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .b-label {
+    font-size: 12.5px;
+    color: var(--ink-primary);
+  }
+
+  .build-quick-btns {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .build-search {
+    max-width: none;
+  }
+
+  .build-mod-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-y: auto;
+    max-height: 300px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 6px;
+    background: var(--surface-bench);
+  }
+
+  .build-mod-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: background-color 110ms ease;
+  }
+
+  .build-mod-row:hover {
+    background: rgba(255, 255, 255, 0.035);
+  }
+
+  .build-mod-row input {
+    accent-color: var(--accent);
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  .bm-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .bm-name {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bm-meta {
+    font-size: 11.5px;
+    color: var(--ink-muted);
   }
 
   .m-head {
@@ -1186,5 +1566,11 @@
     font-size: 11.5px;
     color: var(--ink-muted);
     white-space: nowrap;
+  }
+
+  @media (max-width: 680px) {
+    .build-fields {
+      grid-template-columns: 1fr;
+    }
   }
 </style>

@@ -43,6 +43,9 @@
 
   let installedMods = $state<InstalledMod[]>([]);
   let profiles = $state<ModProfile[]>([]);
+  let activeProfileId = $state<number | null>(null);
+  let selectedProfileId = $state(0);
+  let buildBusy = $state(false);
   let conflicts = $state<ConflictEntry[]>([]);
   let running = $state<RunningProcesses>({ server: false, launcher: false, game: false });
 
@@ -61,6 +64,7 @@
   let updatingAll = $state(false);
 
   let busyModId = $state<string | null>(null);
+  let quickInstallingKey = $state<string | null>(null);
   let installPayload = $state<InstallModalPayload | null>(null);
   let installBusy = $state(false);
   let draggingZip = $state(false);
@@ -91,14 +95,24 @@
 
   async function refreshLibrary() {
     try {
-      const [mods, confs, profs] = await Promise.all([
+      const [mods, confs, profs, freshSettings] = await Promise.all([
         api.listInstalledMods(),
         api.listConflicts(),
         api.listProfiles(),
+        api.getSettings(),
       ]);
       installedMods = mods;
       conflicts = confs;
       profiles = profs;
+      settings = freshSettings;
+      const nextActive = freshSettings.activeProfileId ?? null;
+      activeProfileId =
+        nextActive && profs.some((p) => p.id === nextActive) ? nextActive : null;
+      if (selectedProfileId === 0 && activeProfileId !== null) {
+        selectedProfileId = activeProfileId;
+      } else if (selectedProfileId > 0 && !profs.some((p) => p.id === selectedProfileId)) {
+        selectedProfileId = activeProfileId ?? 0;
+      }
     } catch (e) {
       notify("error", translateError(lang, e));
     }
@@ -227,11 +241,29 @@
   }
 
   async function handleRequestForgeInstall(modId: number, versionId: number) {
+    quickInstallingKey = `mod:${modId}`;
     try {
       const plan = await api.getForgeInstallPlan(modId, versionId);
       installPayload = { kind: "forge", plan };
     } catch (e) {
       notify("error", translateError(lang, e));
+    } finally {
+      quickInstallingKey = null;
+    }
+  }
+
+  async function handleQuickInstallAddon(addonId: number, versionId: number) {
+    quickInstallingKey = `addon:${addonId}`;
+    installBusy = true;
+    try {
+      const res = await api.installForgeAddon(addonId, versionId, true);
+      await refreshLibrary();
+      notify("success", `${dict.installModal.installSuccess}: ${res.modRecord.name}`);
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    } finally {
+      installBusy = false;
+      quickInstallingKey = null;
     }
   }
 
@@ -424,36 +456,105 @@
     }
   }
 
-  async function handleSaveProfile(name: string) {
+  async function handleSaveProfile(
+    name: string,
+    description: string | undefined,
+    modIds: string[],
+    applyAfter: boolean
+  ) {
+    buildBusy = true;
     try {
-      await api.saveProfile(name);
-      await refreshLibrary();
-      notify("success", `${dict.library.profileSaved}: ${name}`);
+      const saved = await api.saveProfile(name, description, modIds);
+      selectedProfileId = saved.id;
+      if (applyAfter) {
+        const res = await api.applyProfile(saved.id);
+        await refreshLibrary();
+        if (res.errors.length > 0) {
+          notify("warn", `${res.profileName}: ${res.errors[0]}`);
+        } else {
+          notify(
+            "success",
+            `${dict.library.profileApplied}: ${res.profileName} (+${res.enabledCount} / −${res.disabledCount}, ${dict.library.profileAppliedDetail}: ${res.movedFiles})`
+          );
+        }
+      } else {
+        await refreshLibrary();
+        notify("success", `${dict.library.profileSaved}: ${saved.name}`);
+      }
     } catch (e) {
       notify("error", translateError(lang, e));
+    } finally {
+      buildBusy = false;
+    }
+  }
+
+  async function handleUpdateProfile(
+    profileId: number,
+    name: string,
+    description: string | undefined,
+    modIds: string[],
+    applyAfter: boolean
+  ) {
+    buildBusy = true;
+    try {
+      const updated = await api.updateProfile(profileId, name, description, modIds);
+      selectedProfileId = updated.id;
+      if (applyAfter) {
+        const res = await api.applyProfile(updated.id);
+        await refreshLibrary();
+        if (res.errors.length > 0) {
+          notify("warn", `${res.profileName}: ${res.errors[0]}`);
+        } else {
+          notify(
+            "success",
+            `${dict.library.profileApplied}: ${res.profileName} (+${res.enabledCount} / −${res.disabledCount}, ${dict.library.profileAppliedDetail}: ${res.movedFiles})`
+          );
+        }
+      } else {
+        await refreshLibrary();
+        notify("success", `${dict.library.profileUpdated}: ${updated.name}`);
+      }
+    } catch (e) {
+      notify("error", translateError(lang, e));
+    } finally {
+      buildBusy = false;
     }
   }
 
   async function handleApplyProfile(profileId: number) {
+    buildBusy = true;
     try {
       const res = await api.applyProfile(profileId);
+      selectedProfileId = res.profileId;
       await refreshLibrary();
       if (res.errors.length > 0) {
         notify("warn", `${res.profileName}: ${res.errors[0]}`);
       } else {
-        notify("success", `${dict.library.profileApplied}: ${res.profileName}`);
+        const missingNote =
+          res.missingCount > 0 ? ` (${dict.library.profileMissingHint}: ${res.missingCount})` : "";
+        notify(
+          "success",
+          `${dict.library.profileApplied}: ${res.profileName} (+${res.enabledCount} / −${res.disabledCount}, ${dict.library.profileAppliedDetail}: ${res.movedFiles})${missingNote}`
+        );
       }
     } catch (e) {
       notify("error", translateError(lang, e));
+    } finally {
+      buildBusy = false;
     }
   }
 
   async function handleDeleteProfile(profileId: number) {
+    buildBusy = true;
     try {
       await api.deleteProfile(profileId);
+      if (selectedProfileId === profileId) selectedProfileId = 0;
+      if (activeProfileId === profileId) activeProfileId = null;
       await refreshLibrary();
     } catch (e) {
       notify("error", translateError(lang, e));
+    } finally {
+      buildBusy = false;
     }
   }
 
@@ -521,6 +622,10 @@
       return i.status === "available" && i.entry.forgeId !== null && importSelected[key];
     });
     const wantedProfileName = importSaveProfile ? importProfileName.trim() : "";
+    const packModIds: string[] = [];
+    for (const item of importPlan.items) {
+      if (item.installedModId) packModIds.push(item.installedModId);
+    }
     importBusy = true;
     let okCount = 0;
     const failures: string[] = [];
@@ -528,27 +633,30 @@
       for (const item of toInstall) {
         try {
           if (item.entry.itemKind === "addon") {
-            await api.installForgeAddon(
+            const res = await api.installForgeAddon(
               item.entry.forgeId!,
               item.entry.versionId ?? undefined,
               true
             );
+            packModIds.push(res.modRecord.id);
           } else {
-            await api.installForgeMod(
+            const results = await api.installForgeMod(
               item.entry.forgeId!,
               item.entry.versionId ?? undefined,
               true,
               true
             );
+            for (const r of results) packModIds.push(r.modRecord.id);
           }
           okCount += 1;
         } catch (e) {
           failures.push(`${item.entry.name}: ${translateError(lang, e)}`);
         }
       }
-      if (wantedProfileName && okCount > 0) {
+      if (wantedProfileName && packModIds.length > 0) {
         try {
-          await api.saveProfile(wantedProfileName);
+          const saved = await api.saveProfile(wantedProfileName, undefined, [...new Set(packModIds)]);
+          selectedProfileId = saved.id;
         } catch (e) {
           failures.push(translateError(lang, e));
         }
@@ -638,9 +746,13 @@
           {lang}
           mods={installedMods}
           {profiles}
+          {activeProfileId}
+          {selectedProfileId}
           {conflicts}
           {running}
           {busyModId}
+          {buildBusy}
+          onSelectProfile={(id) => (selectedProfileId = id)}
           onPickZip={handlePickZip}
           onOpenDiscover={() => handleNavigate("discover")}
           onOpenForgeMod={openForgeMod}
@@ -652,6 +764,7 @@
           onRelinkMod={handleRelinkMod}
           onSetVersion={handleSetModVersion}
           onSaveProfile={handleSaveProfile}
+          onUpdateProfile={handleUpdateProfile}
           onApplyProfile={handleApplyProfile}
           onDeleteProfile={handleDeleteProfile}
           onExportModlist={handleExportModlist}
@@ -692,6 +805,7 @@
             sptVersion={effectiveVersion}
             defaultFikaOnly={settings.fikaOnly}
             {installedMods}
+            {quickInstallingKey}
             onSelectMod={(id) => {
               detailAddonId = null;
               detailModId = id;
@@ -700,6 +814,8 @@
               detailModId = null;
               detailAddonId = id;
             }}
+            onQuickInstallMod={handleRequestForgeInstall}
+            onQuickInstallAddon={handleQuickInstallAddon}
           />
         {/if}
       {:else if activePage === "updates"}

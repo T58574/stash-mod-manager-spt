@@ -144,6 +144,7 @@ pub fn run() {
             commands::relink_local_mod,
             commands::list_profiles,
             commands::save_profile,
+            commands::update_profile,
             commands::delete_profile,
             commands::apply_profile,
             commands::export_modlist,

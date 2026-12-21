@@ -9,6 +9,8 @@ pub struct AppSettings {
     pub fika_only: bool,
     pub keep_archive_backups: bool,
     pub onboarding_done: bool,
+    #[serde(default)]
+    pub active_profile_id: Option<i64>,
 }
 
 impl Default for AppSettings {
@@ -20,6 +22,7 @@ impl Default for AppSettings {
             fika_only: false,
             keep_archive_backups: false,
             onboarding_done: false,
+            active_profile_id: None,
         }
     }
 }
@@ -455,9 +458,14 @@ pub struct ModProfile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileSwitchResult {
+    pub profile_id: i64,
     pub profile_name: String,
     pub enabled_count: usize,
     pub disabled_count: usize,
+    #[serde(default)]
+    pub moved_files: usize,
+    #[serde(default)]
+    pub missing_count: usize,
     pub errors: Vec<String>,
 }
 

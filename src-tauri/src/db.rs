@@ -220,6 +220,10 @@ impl Database {
         if let Some(v) = self.get_setting("onboarding_done")? {
             s.onboarding_done = v == "true";
         }
+        s.active_profile_id = self
+            .get_setting("active_profile_id")?
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|&id| id > 0);
         Ok(s)
     }
 
@@ -243,7 +247,24 @@ impl Database {
             "onboarding_done",
             if s.onboarding_done { "true" } else { "false" },
         )?;
+        self.set_setting(
+            "active_profile_id",
+            &s.active_profile_id
+                .filter(|&id| id > 0)
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        )?;
         Ok(())
+    }
+
+    pub fn set_active_profile_id(&self, profile_id: Option<i64>) -> AppResult<()> {
+        self.set_setting(
+            "active_profile_id",
+            &profile_id
+                .filter(|&id| id > 0)
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        )
     }
 
     pub fn get_cache(&self, key: &str, max_age_secs: u64) -> AppResult<Option<(String, bool)>> {
@@ -800,9 +821,63 @@ impl Database {
     }
 
     pub fn delete_profile(&self, profile_id: i64) -> AppResult<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        conn.execute("DELETE FROM profiles WHERE id = ?1", params![profile_id])?;
+        let active = self
+            .get_setting("active_profile_id")?
+            .and_then(|v| v.parse::<i64>().ok());
+        {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            conn.execute("DELETE FROM profiles WHERE id = ?1", params![profile_id])?;
+        }
+        if active == Some(profile_id) {
+            self.set_active_profile_id(None)?;
+        }
         Ok(())
+    }
+
+    pub fn update_profile(
+        &self,
+        profile_id: i64,
+        name: &str,
+        description: Option<&str>,
+        enabled_mod_ids: &[String],
+    ) -> AppResult<ModProfile> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(crate::error::AppError::coded(
+                "INVALID_INPUT",
+                "Build name cannot be empty.",
+            ));
+        }
+        let json = serde_json::to_string(enabled_mod_ids)?;
+        let now = now_iso_utc();
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let updated = conn.execute(
+            "UPDATE profiles
+             SET name = ?1, description = ?2, enabled_mod_ids_json = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![trimmed, description, json, now, profile_id],
+        )?;
+        if updated == 0 {
+            return Err(crate::error::AppError::coded("NOT_FOUND", "Build not found."));
+        }
+        let profile = conn.query_row(
+            "SELECT id, name, description, enabled_mod_ids_json, created_at, updated_at
+             FROM profiles WHERE id = ?1",
+            params![profile_id],
+            |r| {
+                let ids_json: String = r.get(3)?;
+                let ids: Vec<String> = serde_json::from_str(&ids_json).unwrap_or_default();
+                Ok(ModProfile {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    enabled_mod_ids: ids,
+                    created_at: r.get(4)?,
+                    updated_at: r.get(5)?,
+                })
+            },
+        )?;
+        Ok(profile)
     }
 
     pub fn enabled_dependents(&self, target_mod_id: &str) -> AppResult<Vec<String>> {
@@ -947,7 +1022,15 @@ mod tests {
             .unwrap();
         assert_eq!(prof.enabled_mod_ids, vec!["forge-1".to_string()]);
         assert_eq!(db.list_profiles().unwrap().len(), 1);
+        db.set_active_profile_id(Some(prof.id)).unwrap();
+        assert_eq!(db.load_settings().unwrap().active_profile_id, Some(prof.id));
+        let updated = db
+            .update_profile(prof.id, "Solo v2", Some("Updated"), &["forge-1".to_string(), "addon-1".to_string()])
+            .unwrap();
+        assert_eq!(updated.name, "Solo v2");
+        assert_eq!(updated.enabled_mod_ids.len(), 2);
         db.delete_profile(prof.id).unwrap();
         assert!(db.list_profiles().unwrap().is_empty());
+        assert_eq!(db.load_settings().unwrap().active_profile_id, None);
     }
 }

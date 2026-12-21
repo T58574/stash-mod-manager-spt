@@ -19,13 +19,74 @@
 
   let activeTabs = $state<Record<number, number>>({});
 
-  function sanitizeFragment(fragment: string): string {
-    const clean = DOMPurify.sanitize(fragment, {
-      ALLOWED_URI_REGEXP: /^https?:\/\//i,
-      ADD_ATTR: ["target", "rel", "loading", "referrerpolicy"],
-      FORBID_TAGS: ["script", "iframe", "object", "embed", "style", "form"],
-    });
-    const doc = new DOMParser().parseFromString(clean, "text/html");
+  function normalizeDocument(doc: Document) {
+    // Drop empty spacer paragraphs and strip redundant consecutive <br> runs.
+    for (const p of Array.from(doc.body.querySelectorAll("p"))) {
+      const hasMedia = p.querySelector("img, table, pre, hr, details");
+      const text = (p.textContent ?? "").replace(/\u00a0/g, " ").trim();
+      if (!hasMedia && text.length === 0) {
+        p.remove();
+        continue;
+      }
+      // Collapse 3+ consecutive <br> tags into one.
+      let brRun = 0;
+      for (const child of Array.from(p.childNodes)) {
+        if (child.nodeName === "BR") {
+          brRun += 1;
+          if (brRun > 1) child.remove();
+        } else if (child.nodeType !== Node.TEXT_NODE || (child.textContent ?? "").trim().length > 0) {
+          brRun = 0;
+        }
+      }
+      // Promote short bold-only paragraphs to clean subheadings.
+      if (
+        p.children.length === 1 &&
+        (p.firstElementChild?.tagName === "STRONG" || p.firstElementChild?.tagName === "B") &&
+        (p.textContent ?? "").trim().length <= 60 &&
+        (p.textContent ?? "").trim() === (p.firstElementChild.textContent ?? "").trim()
+      ) {
+        p.classList.add("doc-subhead");
+        continue;
+      }
+      // Highlight short warning / requirement lines uniformly.
+      const trimmed = text.toLowerCase();
+      const isCallout =
+        trimmed.startsWith("warning:") ||
+        trimmed.startsWith("caution:") ||
+        trimmed.startsWith("important:") ||
+        trimmed.startsWith("note:") ||
+        trimmed.startsWith("this mod requires") ||
+        trimmed.startsWith("requires both client and server") ||
+        trimmed.startsWith("attention:");
+      if (isCallout && text.length <= 260) {
+        p.classList.add("doc-callout");
+      }
+    }
+
+    // Remove redundant consecutive <hr> separators.
+    let prevHr = false;
+    for (const node of Array.from(doc.body.childNodes)) {
+      if (node instanceof HTMLElement && node.tagName === "HR") {
+        if (prevHr) {
+          node.remove();
+        } else {
+          prevHr = true;
+        }
+      } else if (node.nodeType !== Node.TEXT_NODE || (node.textContent ?? "").trim().length > 0) {
+        prevHr = false;
+      }
+    }
+
+    // Wrap wide tables in a horizontally scrollable container.
+    for (const table of Array.from(doc.body.querySelectorAll("table"))) {
+      if (table.parentElement?.classList.contains("doc-table-wrap")) continue;
+      const wrap = doc.createElement("div");
+      wrap.className = "doc-table-wrap";
+      table.parentNode?.insertBefore(wrap, table);
+      wrap.appendChild(table);
+    }
+
+    // Proxy Forge-hosted images through the allowlisted local image scheme.
     for (const img of Array.from(doc.querySelectorAll("img"))) {
       const orig = img.getAttribute("src");
       if (orig && isSafeHttpUrl(orig)) {
@@ -36,6 +97,17 @@
         }
       }
     }
+  }
+
+  function sanitizeFragment(fragment: string): string {
+    const clean = DOMPurify.sanitize(fragment, {
+      ALLOWED_URI_REGEXP: /^https?:\/\//i,
+      ADD_ATTR: ["target", "rel", "loading", "referrerpolicy"],
+      FORBID_TAGS: ["script", "iframe", "object", "embed", "style", "form", "font", "center"],
+      FORBID_ATTR: ["style", "color", "bgcolor", "face", "size", "align"],
+    });
+    const doc = new DOMParser().parseFromString(clean, "text/html");
+    normalizeDocument(doc);
     return doc.body.innerHTML;
   }
 
@@ -49,7 +121,10 @@
     const flush = () => {
       const joined = buffer.join("").trim();
       if (joined) {
-        out.push({ kind: "html", html: sanitizeFragment(joined) });
+        const cleaned = sanitizeFragment(joined);
+        if (cleaned.trim()) {
+          out.push({ kind: "html", html: cleaned });
+        }
       }
       buffer = [];
     };
@@ -111,7 +186,7 @@
   {:else}
     {#each segments as seg, idx (idx)}
       {#if seg.kind === "html"}
-        <div>{@html seg.html}</div>
+        <div class="doc-card">{@html seg.html}</div>
       {:else}
         {@const active = activeTabs[seg.id] ?? 0}
         <div class="tabset-ui">
@@ -142,5 +217,6 @@
   .empty {
     color: var(--ink-muted);
     font-style: italic;
+    margin: 0;
   }
 </style>

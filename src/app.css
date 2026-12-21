@@ -369,10 +369,23 @@ select.field {
 /* Sanitized HTML mod descriptions & Markdown changelogs */
 .rich-doc {
   font-size: 14px;
-  line-height: 1.62;
+  line-height: 1.65;
   color: var(--ink-secondary);
-  max-width: 78ch;
+  width: 100%;
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.doc-card {
+  background: var(--surface-plate);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 20px 24px;
+  margin-bottom: 14px;
+}
+
+.doc-card:last-child {
+  margin-bottom: 0;
 }
 
 .rich-doc h1,
@@ -382,31 +395,72 @@ select.field {
   color: var(--ink-primary);
   font-weight: 600;
   line-height: 1.3;
-  margin: 20px 0 8px;
+  margin: 22px 0 10px;
 }
 
 .rich-doc h1 {
   font-size: 20px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border-subtle);
 }
+
 .rich-doc h2 {
-  font-size: 17px;
+  font-size: 16.5px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
 }
+
 .rich-doc h3 {
-  font-size: 15px;
+  font-size: 14.5px;
+}
+
+.rich-doc h4 {
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+}
+
+.doc-card > :first-child,
+.tabset-body > :first-child {
+  margin-top: 0;
+}
+
+.doc-card > :last-child,
+.tabset-body > :last-child {
+  margin-bottom: 0;
 }
 
 .rich-doc p {
   margin: 0 0 12px;
 }
 
+.rich-doc p.doc-subhead {
+  margin: 18px 0 6px;
+  font-size: 14px;
+  color: var(--ink-primary);
+}
+
+.rich-doc p.doc-callout {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  background: rgba(214, 158, 74, 0.08);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--ink-primary);
+  font-size: 13.5px;
+}
+
 .rich-doc ul,
 .rich-doc ol {
-  margin: 0 0 12px;
+  margin: 0 0 14px;
   padding-left: 22px;
 }
 
 .rich-doc li {
-  margin-bottom: 4px;
+  margin-bottom: 5px;
+}
+
+.rich-doc li::marker {
+  color: var(--ink-muted);
 }
 
 .rich-doc a {
@@ -426,7 +480,7 @@ select.field {
   height: auto;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
-  margin: 12px 0;
+  margin: 14px 0;
   background: var(--surface-chassis);
   cursor: zoom-in;
 }
@@ -445,9 +499,9 @@ select.field {
   background: var(--surface-input);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 12px 14px;
+  padding: 12px 15px;
   overflow-x: auto;
-  margin: 12px 0;
+  margin: 14px 0;
 }
 
 .rich-doc pre code {
@@ -457,26 +511,44 @@ select.field {
 }
 
 .rich-doc blockquote {
-  margin: 12px 0;
-  padding: 8px 14px;
+  margin: 14px 0;
+  padding: 10px 14px;
   border-left: 3px solid var(--accent);
-  background: rgba(214, 158, 74, 0.06);
+  background: rgba(214, 158, 74, 0.07);
   color: var(--ink-primary);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.doc-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 14px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
 }
 
 .rich-doc table {
   width: 100%;
   border-collapse: collapse;
-  margin: 14px 0;
+  margin: 0;
   font-size: 13px;
 }
 
 .rich-doc th,
 .rich-doc td {
   text-align: left;
-  padding: 7px 10px;
-  border: 1px solid var(--border-subtle);
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.rich-doc th:last-child,
+.rich-doc td:last-child {
+  border-right: 0;
+}
+
+.rich-doc tr:last-child td {
+  border-bottom: 0;
 }
 
 .rich-doc th {
@@ -488,53 +560,74 @@ select.field {
 .rich-doc hr {
   border: 0;
   border-top: 1px solid var(--border-subtle);
-  margin: 18px 0;
+  margin: 20px 0;
 }
 
 .rich-doc details {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  padding: 8px 12px;
-  margin: 10px 0;
+  margin: 12px 0;
   background: var(--surface-bench);
+  overflow: hidden;
 }
 
 .rich-doc summary {
   cursor: pointer;
   color: var(--ink-primary);
   font-weight: 500;
+  padding: 9px 13px;
+  background: var(--surface-elevated);
+  user-select: none;
+}
+
+.rich-doc details[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.rich-doc details > :not(summary) {
+  margin-left: 14px;
+  margin-right: 14px;
 }
 
 /* Interactive Forge tabset styling */
 .tabset-ui {
-  margin: 14px 0;
+  margin: 0 0 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-bench);
+  background: var(--surface-plate);
   overflow: hidden;
+}
+
+.tabset-ui:last-child {
+  margin-bottom: 0;
 }
 
 .tabset-bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
   gap: 2px;
-  padding: 6px 8px 0;
+  padding: 6px 10px 0;
   background: var(--surface-chassis);
   border-bottom: 1px solid var(--border-subtle);
+  scrollbar-width: thin;
 }
 
 .tabset-btn {
-  padding: 7px 13px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 8px 14px;
   font-size: 13px;
   font-weight: 500;
   color: var(--ink-muted);
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
-  transition: color 130ms ease, border-color 130ms ease;
+  transition: color 130ms ease, border-color 130ms ease, background-color 130ms ease;
 }
 
 .tabset-btn:hover {
   color: var(--ink-primary);
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .tabset-btn.active {
@@ -543,7 +636,7 @@ select.field {
 }
 
 .tabset-body {
-  padding: 14px 16px;
+  padding: 20px 24px;
 }
 
 @media (prefers-reduced-motion: reduce) {
