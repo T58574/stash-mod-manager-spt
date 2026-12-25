@@ -61,7 +61,7 @@ export async function translateTexts(texts: string[], lang: string): Promise<str
   if (pendingTexts.length === 0) return out;
 
   // Backend caps per-call batch size; split cleanly if a mod description has many text nodes.
-  const BATCH_SIZE = 80;
+  const BATCH_SIZE = 150;
   for (let offset = 0; offset < pendingTexts.length; offset += BATCH_SIZE) {
     const slice = pendingTexts.slice(offset, offset + BATCH_SIZE);
     const idxSlice = pendingIdx.slice(offset, offset + BATCH_SIZE);
@@ -114,11 +114,14 @@ export async function translateHtmlPreservingMarkup(html: string, lang: string):
   if (nodes.length === 0) return html;
 
   const translated = await translateTexts(rawTexts, lang);
+  let changed = 0;
   for (let i = 0; i < nodes.length; i++) {
     if (translated[i] && translated[i] !== rawTexts[i]) {
       nodes[i].nodeValue = translated[i];
+      changed += 1;
     }
   }
+  if (changed === 0) return html;
 
   return DOMPurify.sanitize(doc.body.innerHTML, {
     ALLOWED_URI_REGEXP: /^https?:\/\//i,

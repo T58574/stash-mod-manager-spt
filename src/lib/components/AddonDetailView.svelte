@@ -44,6 +44,7 @@
 
   let showOriginal = $state(false);
   let translating = $state(false);
+  let translationAttempted = $state(false);
   let translatedTeaser = $state<string | null>(null);
   let translatedDescHtml = $state<string | null>(null);
   let translatedChangelogs = $state<Record<number, string>>({});
@@ -92,6 +93,7 @@
       translatedTeaser = null;
       translatedDescHtml = null;
       translatedChangelogs = {};
+      translationAttempted = false;
       showOriginal = false;
     } catch (e) {
       errorMsg = translateError(lang, e);
@@ -110,9 +112,10 @@
 
   async function runAddonTranslation(force = false) {
     if (!detail || lang !== "ru") return;
-    if (!force && (translatedDescHtml !== null || translating)) return;
+    if (!force && (translationAttempted || translatedDescHtml !== null || translating)) return;
     const seq = ++translateSeq;
     const targetDetail = detail;
+    translationAttempted = true;
     translating = true;
     try {
       const [teaserOut, descOut] = await Promise.all([
@@ -124,8 +127,12 @@
           : Promise.resolve(""),
       ]);
       if (seq !== translateSeq) return;
-      translatedTeaser = teaserOut || targetDetail.summary.teaser;
-      translatedDescHtml = descOut || targetDetail.descriptionHtml;
+      if (teaserOut && teaserOut !== targetDetail.summary.teaser) {
+        translatedTeaser = teaserOut;
+      }
+      if (descOut && descOut !== targetDetail.descriptionHtml) {
+        translatedDescHtml = descOut;
+      }
     } finally {
       if (seq === translateSeq) translating = false;
     }
@@ -144,7 +151,7 @@
   }
 
   $effect(() => {
-    if (detail && wantTranslation && translatedDescHtml === null && !translating) {
+    if (detail && wantTranslation && !translationAttempted && translatedDescHtml === null && !translating) {
       runAddonTranslation(false);
     }
   });

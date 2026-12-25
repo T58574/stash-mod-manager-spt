@@ -3,6 +3,19 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-25
+
+### Added
+- **Clear log button**: added a **Clear log** (`Сбросить лог`) button in **Logs** backed by an allowlisted `clear_log_source` command that safely truncates the currently selected log file to zero bytes.
+
+### Changed
+- **Language-scoped auto-translate setting**: the auto-translate toggle in **Settings** is now shown only when the interface language is Russian.
+- **Updated User-Agent headers**: bumped Forge API, translator, and updater headers to `stash-mod-manager/0.5.1`.
+
+### Fixed
+- **Updates tab buttons did not work (`v?` target version)**: fixed Forge `/api/v0/mods/updates` response parsing to read `recommended_version` and `update_reason`, restoring target versions, **Update**, and **Update all**.
+- **Auto-translation failed on large mod pages and falsely showed "Original"**: replaced the alphabetic batch separator (which Google Translate transliterated into Cyrillic) with a digits-only marker (`[[948271]]`), switched translation requests to `POST` form-urlencoded with binary-split fallback to avoid URL caps and HTTP 429 storms, and fixed **Mod/Addon** detail pages to only switch the toggle to **Original** when text actually changed.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

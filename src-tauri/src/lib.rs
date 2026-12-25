@@ -175,6 +175,7 @@ pub fn run() {
             commands::set_mod_version,
             commands::list_log_sources,
             commands::read_log_source,
+            commands::clear_log_source,
             commands::check_app_update,
             commands::download_and_install_app_update,
             commands::translate_texts,

@@ -114,6 +114,22 @@ pub fn read_log_tail(spt_root: &Path, source_id: &str, max_lines: usize) -> AppR
     })
 }
 
+pub fn clear_log_file(spt_root: &Path, source_id: &str) -> AppResult<()> {
+    let sources = list_log_sources(spt_root);
+    let source = sources
+        .into_iter()
+        .find(|s| s.id == source_id)
+        .ok_or_else(|| crate::error::AppError::coded("NOT_FOUND", "Log source not found."))?;
+    if !source.exists {
+        return Ok(());
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&source.path)?;
+    Ok(())
+}
+
 fn describe_source(id: &str, label: &str, path: &Path) -> LogSourceInfo {
     let meta = fs::metadata(path).ok();
     let exists = meta.as_ref().map(|m| m.is_file()).unwrap_or(false);
@@ -223,5 +239,11 @@ mod tests {
         assert_eq!(res.lines.len(), 3);
         assert_eq!(res.warn_count, 1);
         assert_eq!(res.error_count, 1);
+
+        clear_log_file(dir.path(), "bepinex").unwrap();
+        let cleared = read_log_tail(dir.path(), "bepinex", 50).unwrap();
+        assert!(cleared.lines.is_empty());
+        assert_eq!(cleared.error_count, 0);
+        assert_eq!(cleared.warn_count, 0);
     }
 }

@@ -293,6 +293,8 @@ export const en = {
   logs: {
     title: "Logs & errors",
     refresh: "Refresh",
+    clearBtn: "Clear log",
+    clearedToast: "Log cleared",
     openFolder: "Open folder",
     copyErrors: "Copy errors",
     copiedToast: "Copied to clipboard",

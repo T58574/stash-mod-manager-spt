@@ -19,7 +19,7 @@ use crate::models::{
 };
 
 const BASE_URL: &str = "https://sp-mod.com/api/v0";
-const USER_AGENT: &str = "stash-mod-manager/0.5.0 (+https://github.com/T58574/stash-mod-manager-spt)";
+const USER_AGENT: &str = "stash-mod-manager/0.5.1 (+https://github.com/T58574/stash-mod-manager-spt)";
 const FORGE_REFERER: &str = "https://sp-mod.com/";
 const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 
@@ -1325,7 +1325,8 @@ fn parse_update_bucket(
             // Forge update buckets can wrap current & latest objects or expose flat fields.
             let current = item.get("current_version").unwrap_or(item);
             let latest = item
-                .get("latest_compatible_version")
+                .get("recommended_version")
+                .or_else(|| item.get("latest_compatible_version"))
                 .or_else(|| item.get("latest_version"))
                 .or_else(|| item.get("update"))
                 .or_else(|| item.get("target_version"));
@@ -1378,7 +1379,8 @@ fn parse_update_bucket(
                 };
 
             let reason = item
-                .get("reason")
+                .get("update_reason")
+                .or_else(|| item.get("reason"))
                 .or_else(|| item.get("block_reason"))
                 .or_else(|| item.get("message"))
                 .and_then(|x| x.as_str())
@@ -1405,6 +1407,39 @@ fn parse_update_bucket(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_forge_recommended_version_update_bucket() {
+        let json: Value = serde_json::json!([
+            {
+                "current_version": {
+                    "id": 14369,
+                    "mod_id": 592,
+                    "guid": "com.amanda.graphics",
+                    "name": "Amands's Graphics",
+                    "slug": "amandss-graphics",
+                    "version": "1.8.0"
+                },
+                "recommended_version": {
+                    "id": 18168,
+                    "version": "2.0.0",
+                    "link": "https://sp-mod.com/mod/download/592/amandss-graphics/2.0.0/33418",
+                    "content_length": 38540,
+                    "fika_compatibility": "compatible",
+                    "spt_versions": ["4.1.7", "4.1.0"]
+                },
+                "update_reason": "newer_version_available"
+            }
+        ]);
+        let mut by_forge_id = HashMap::new();
+        by_forge_id.insert(592, ("mod-592".to_string(), "Amands's Graphics".to_string(), None));
+        let parsed = parse_update_bucket(Some(&json), &by_forge_id, true);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].target_version.as_deref(), Some("2.0.0"));
+        assert_eq!(parsed[0].target_version_id, Some(18168));
+        assert_eq!(parsed[0].content_length, Some(38540));
+        assert_eq!(parsed[0].reason.as_deref(), Some("newer_version_available"));
+    }
 
     #[test]
     fn sanitizes_html_and_preserves_tabset_and_safe_images() {

@@ -585,6 +585,8 @@ export const api = {
   listLogSources: () => invoke<LogSourceInfo[]>("list_log_sources"),
   readLogSource: (sourceId: string, maxLines = 600) =>
     invoke<LogContentResponse>("read_log_source", { sourceId, maxLines }),
+  clearLogSource: (sourceId: string) =>
+    invoke<void>("clear_log_source", { sourceId }),
   checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
   downloadAndInstallAppUpdate: (
     installerName: string,

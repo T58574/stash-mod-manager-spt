@@ -214,18 +214,20 @@
         <span>{dict.settings.fikaDefault}</span>
       </label>
 
-      <label class="check-row">
-        <input
-          type="checkbox"
-          checked={settings.autoTranslate !== false}
-          onchange={(e) =>
-            onSaveSettings({
-              ...settings,
-              autoTranslate: (e.currentTarget as HTMLInputElement).checked,
-            })}
-        />
-        <span>{dict.settings.autoTranslateLabel}</span>
-      </label>
+      {#if lang === "ru"}
+        <label class="check-row">
+          <input
+            type="checkbox"
+            checked={settings.autoTranslate !== false}
+            onchange={(e) =>
+              onSaveSettings({
+                ...settings,
+                autoTranslate: (e.currentTarget as HTMLInputElement).checked,
+              })}
+          />
+          <span>{dict.settings.autoTranslateLabel}</span>
+        </label>
+      {/if}
 
       <label class="check-row">
         <input

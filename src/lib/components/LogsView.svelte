@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { RefreshCw, FolderOpen, Copy, AlertTriangle } from "@lucide/svelte";
+  import { RefreshCw, FolderOpen, Copy, AlertTriangle, Trash2 } from "@lucide/svelte";
   import {
     api,
     type LogContentResponse,
@@ -111,6 +111,19 @@
       .openFolder("logs", selectedId || undefined)
       .catch((e) => onNotify("error", translateError(lang, e)));
   }
+
+  async function clearSelectedLog() {
+    if (!selectedId || !content?.source.exists) return;
+    loading = true;
+    try {
+      await api.clearLogSource(selectedId);
+      onNotify("success", dict.logs.clearedToast);
+      await refreshSources(selectedId);
+    } catch (e) {
+      onNotify("error", translateError(lang, e));
+      loading = false;
+    }
+  }
 </script>
 
 <div class="page">
@@ -128,6 +141,14 @@
       <button class="btn btn-secondary btn-sm" onclick={() => refreshSources(selectedId)} disabled={loading}>
         <RefreshCw size={14} />
         <span>{dict.logs.refresh}</span>
+      </button>
+      <button
+        class="btn btn-danger btn-sm"
+        onclick={clearSelectedLog}
+        disabled={loading || !content || !content.source.exists || content.source.size === 0}
+      >
+        <Trash2 size={14} />
+        <span>{dict.logs.clearBtn}</span>
       </button>
     </div>
   </header>

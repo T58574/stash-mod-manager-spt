@@ -9,10 +9,12 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 
 const TRANSLATE_BASE_URL: &str = "https://translate.googleapis.com/translate_a/single";
-const USER_AGENT: &str = "stash-mod-manager/0.5.0 (+https://github.com/T58574/stash-mod-manager-spt)";
-const MAX_CHUNK_CHARS: usize = 2400;
-const MAX_TEXTS_PER_CALL: usize = 120;
-const SEPARATOR: &str = "\n\n<<<SPTMMSEP>>>\n\n";
+const USER_AGENT: &str = "stash-mod-manager/0.5.1 (+https://github.com/T58574/stash-mod-manager-spt)";
+const MAX_CHUNK_CHARS: usize = 3500;
+const MAX_TEXTS_PER_CALL: usize = 200;
+// Digits-only marker so machine translation never transliterates/translates the delimiter.
+const MARKER_DIGITS: &str = "948271";
+const SEPARATOR: &str = "\n\n[[948271]]\n\n";
 
 #[derive(Clone)]
 pub struct Translator {
@@ -24,7 +26,7 @@ impl Translator {
         let http = Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(20))
             .build()?;
         Ok(Self { http })
     }
@@ -60,7 +62,6 @@ impl Translator {
             return Ok(results);
         }
 
-        // Pack short strings together to cut round-trips while keeping each chunk small.
         let mut chunks: Vec<Vec<(usize, String, String)>> = Vec::new();
         let mut current: Vec<(usize, String, String)> = Vec::new();
         let mut current_len: usize = 0;
@@ -80,67 +81,69 @@ impl Translator {
         }
 
         for chunk in chunks {
-            if chunk.len() == 1 {
-                let (idx, key, text) = &chunk[0];
-                if let Ok(translated) = self.translate_single(text, target).await {
-                    if !translated.is_empty() {
-                        let _ = db.set_translation(key, target, &translated);
-                        results[*idx] = preserve_edge_whitespace(&texts[*idx], &translated);
-                    }
-                }
-                continue;
-            }
-
-            let joined = chunk
-                .iter()
-                .map(|(_, _, t)| t.as_str())
-                .collect::<Vec<_>>()
-                .join(SEPARATOR);
-
-            let batch_ok = match self.translate_single(&joined, target).await {
-                Ok(joined_out) => {
-                    let parts = split_translated_batch(&joined_out, chunk.len());
-                    if let Some(parts) = parts {
-                        for ((idx, key, _), translated) in chunk.iter().zip(parts.into_iter()) {
-                            let clean = translated.trim();
-                            if !clean.is_empty() {
-                                let _ = db.set_translation(key, target, clean);
-                                results[*idx] = preserve_edge_whitespace(&texts[*idx], clean);
-                            }
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                }
-                Err(_) => false,
-            };
-
-            if !batch_ok {
-                for (idx, key, text) in chunk {
-                    if let Ok(translated) = self.translate_single(&text, target).await {
-                        if !translated.is_empty() {
-                            let _ = db.set_translation(&key, target, &translated);
-                            results[idx] = preserve_edge_whitespace(&texts[idx], &translated);
-                        }
-                    }
-                }
-            }
+            self.translate_chunk(db, texts, &mut results, &chunk, target, 0)
+                .await;
         }
 
         Ok(results)
     }
 
-    async fn translate_single(&self, text: &str, target_lang: &str) -> AppResult<String> {
-        let mut url = Url::parse(TRANSLATE_BASE_URL)
-            .map_err(|_| AppError::coded("TRANSLATE_ERROR", "Invalid translation endpoint."))?;
-        url.query_pairs_mut()
-            .append_pair("client", "gtx")
-            .append_pair("sl", "auto")
-            .append_pair("tl", target_lang)
-            .append_pair("dt", "t")
-            .append_pair("q", text);
+    async fn translate_chunk(
+        &self,
+        db: &Database,
+        originals: &[String],
+        results: &mut [String],
+        chunk: &[(usize, String, String)],
+        target: &str,
+        depth: u8,
+    ) {
+        if chunk.is_empty() {
+            return;
+        }
+        if chunk.len() == 1 {
+            let (idx, key, text) = &chunk[0];
+            if let Ok(translated) = self.translate_single(text, target).await {
+                if !translated.is_empty() {
+                    let _ = db.set_translation(key, target, &translated);
+                    results[*idx] = preserve_edge_whitespace(&originals[*idx], &translated);
+                }
+            }
+            return;
+        }
 
+        let joined = chunk
+            .iter()
+            .map(|(_, _, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(SEPARATOR);
+
+        if let Ok(joined_out) = self.translate_single(&joined, target).await {
+            if let Some(parts) = split_translated_batch(&joined_out, chunk.len()) {
+                for ((idx, key, _), translated) in chunk.iter().zip(parts.into_iter()) {
+                    let clean = translated.trim();
+                    if !clean.is_empty() {
+                        let _ = db.set_translation(key, target, clean);
+                        results[*idx] = preserve_edge_whitespace(&originals[*idx], clean);
+                    }
+                }
+                return;
+            }
+        }
+
+        // Binary split instead of flooding per-item requests when a marker mismatch occurs.
+        if depth >= 4 {
+            return;
+        }
+        let mid = chunk.len() / 2;
+        Box::pin(self.translate_chunk(db, originals, results, &chunk[..mid], target, depth + 1))
+            .await;
+        Box::pin(self.translate_chunk(db, originals, results, &chunk[mid..], target, depth + 1))
+            .await;
+    }
+
+    async fn translate_single(&self, text: &str, target_lang: &str) -> AppResult<String> {
+        let url = Url::parse(TRANSLATE_BASE_URL)
+            .map_err(|_| AppError::coded("TRANSLATE_ERROR", "Invalid translation endpoint."))?;
         if url.scheme() != "https" || url.host_str() != Some("translate.googleapis.com") {
             return Err(AppError::coded(
                 "UNSAFE_URL",
@@ -148,7 +151,26 @@ impl Translator {
             ));
         }
 
-        let resp = self.http.get(url).send().await?;
+        let body = {
+            let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+            encoded.append_pair("client", "gtx");
+            encoded.append_pair("sl", "auto");
+            encoded.append_pair("tl", target_lang);
+            encoded.append_pair("dt", "t");
+            encoded.append_pair("q", text);
+            encoded.finish()
+        };
+
+        let resp = self
+            .http
+            .post(url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded;charset=UTF-8",
+            )
+            .body(body)
+            .send()
+            .await?;
         if !resp.status().is_success() {
             return Err(AppError::coded(
                 "TRANSLATE_ERROR",
@@ -183,13 +205,33 @@ fn cache_key(target_lang: &str, text: &str) -> String {
 }
 
 fn split_translated_batch(output: &str, expected: usize) -> Option<Vec<String>> {
-    // Allow whitespace variance around the marker that machine translation may introduce.
-    let marker = "<<<SPTMMSEP>>>";
-    let parts: Vec<String> = output.split(marker).map(|s| s.trim().to_string()).collect();
-    if parts.len() == expected {
-        return Some(parts);
+    // Allow minor whitespace variance around brackets introduced by machine translation.
+    let mut parts = Vec::with_capacity(expected);
+    let mut rest = output;
+    while let Some(digits_pos) = rest.find(MARKER_DIGITS) {
+        let before = &rest[..digits_pos];
+        let trimmed_before = before.trim_end();
+        let Some(open_pos) = trimmed_before.rfind("[[") else {
+            return None;
+        };
+        if !trimmed_before[open_pos + 2..].trim().is_empty() {
+            return None;
+        }
+        let after_digits = &rest[digits_pos + MARKER_DIGITS.len()..];
+        let trimmed_after = after_digits.trim_start();
+        if !trimmed_after.starts_with("]]") {
+            return None;
+        }
+        parts.push(trimmed_before[..open_pos].trim().to_string());
+        rest = &trimmed_after[2..];
     }
-    None
+    parts.push(rest.trim().to_string());
+
+    if parts.len() == expected {
+        Some(parts)
+    } else {
+        None
+    }
 }
 
 fn preserve_edge_whitespace(original: &str, translated: &str) -> String {
@@ -230,11 +272,9 @@ pub fn needs_translation(text: &str, target_lang: &str) -> bool {
     }
 
     if target_lang == "ru" {
-        // Skip strings that are already predominantly Cyrillic.
         if cyrillic > 0 && cyrillic * 10 >= alpha_total * 3 {
             return false;
         }
-        // Skip tiny version/token strings like "v1", "OK", or single-word acronyms without spaces.
         if latin < 3 && !text.contains(' ') {
             return false;
         }
@@ -261,10 +301,10 @@ mod tests {
 
     #[test]
     fn splits_batch_with_whitespace_variance() {
-        let raw = "Привет <<<SPTMMSEP>>>\n\n Мир <<<SPTMMSEP>>> Тест";
+        let raw = "Привет [[ 948271 ]]\n\n Мир [[948271]] Тест";
         let parts = split_translated_batch(raw, 3).unwrap();
         assert_eq!(parts, vec!["Привет", "Мир", "Тест"]);
-        assert!(split_translated_batch("Привет <<<SPTMMSEP>>> Мир", 3).is_none());
+        assert!(split_translated_batch("Привет [[948271]] Мир", 3).is_none());
     }
 
     #[test]

@@ -295,6 +295,8 @@ export const ru: Dict = {
   logs: {
     title: "Логи и ошибки",
     refresh: "Обновить",
+    clearBtn: "Сбросить лог",
+    clearedToast: "Лог очищен",
     openFolder: "Открыть папку",
     copyErrors: "Скопировать ошибки",
     copiedToast: "Скопировано в буфер",

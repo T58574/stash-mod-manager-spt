@@ -14,7 +14,7 @@ use crate::installer::{
     adopt_untracked_mods, backups_dir, detect_conflicts, dir_size, install_from_zip_with_progress,
     manager_dir, scan_untracked_mods, staging_dir, toggle_mod, uninstall_mod,
 };
-use crate::logs::{list_log_sources as scan_log_sources, read_log_tail};
+use crate::logs::{clear_log_file, list_log_sources as scan_log_sources, read_log_tail};
 use crate::models::{
     AdoptExistingResult, AppSettings, CacheStats, ConflictEntry, DiskModCandidate,
     ExportedModEntry, ForgeAddonDetail, ForgeAddonSearchResponse, ForgeCategory,
@@ -1791,6 +1791,12 @@ pub fn read_log_source(
 ) -> AppResult<LogContentResponse> {
     let root = require_spt_root(&state.db)?;
     read_log_tail(&root, &source_id, max_lines.unwrap_or(600))
+}
+
+#[tauri::command]
+pub fn clear_log_source(state: State<'_, AppState>, source_id: String) -> AppResult<()> {
+    let root = require_spt_root(&state.db)?;
+    clear_log_file(&root, &source_id)
 }
 
 #[tauri::command]
