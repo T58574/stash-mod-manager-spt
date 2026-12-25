@@ -1,0 +1,12 @@
+{
+  "name": "stash-forge-publisher",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Playwright-based publisher for uploading GitHub Release versions of Stash Mod Manager to The Forge",
+  "scripts": {
+    "publish": "node publish.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.57.0"
+  }
+}
