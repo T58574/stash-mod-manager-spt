@@ -816,6 +816,10 @@ fn uninstall_mod_inner(
         prune_empty_parents(&path, base);
     }
 
+    if remove_configs {
+        cleanup_orphaned_mod_dirs(base, &files, &other_owners, m.enabled);
+    }
+
     if !m.enabled && preserved_files.is_empty() {
         let _ = fs::remove_dir_all(&disabled_root);
     }
@@ -856,6 +860,72 @@ fn move_file(src: &Path, dst: &Path) -> AppResult<()> {
             Ok(())
         }
     }
+}
+
+fn cleanup_orphaned_mod_dirs(
+    base: &Path,
+    removed_mod_files: &[crate::models::ModFileRecord],
+    other_owners: &std::collections::HashMap<String, (String, String, bool)>,
+    mod_enabled: bool,
+) {
+    const MOD_ROOTS: &[&str] = &["spt_runtime/user/mods/", "bepinex/plugins/"];
+    let mut candidate_dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for f in removed_mod_files {
+        let norm = f.rel_path.replace('\\', "/");
+        let lower = norm.to_ascii_lowercase();
+        for root in MOD_ROOTS {
+            if let Some(rest) = lower.strip_prefix(root) {
+                if let Some(slash) = rest.find('/') {
+                    let top_lower = &rest[..slash];
+                    if top_lower.is_empty() || top_lower == "spt" {
+                        continue;
+                    }
+                    let orig_top = &norm[root.len()..root.len() + slash];
+                    let orig_prefix = &norm[..root.len()];
+                    candidate_dirs.insert(format!("{orig_prefix}{orig_top}"));
+                }
+            }
+        }
+    }
+
+    for rel_dir in candidate_dirs {
+        let prefix_lower = format!("{}/", rel_dir.to_ascii_lowercase());
+        let shared = other_owners
+            .iter()
+            .any(|(path, (_, _, other_enabled))| *other_enabled == mod_enabled && path.starts_with(&prefix_lower));
+        if shared {
+            continue;
+        }
+
+        let full_dir = base.join(&rel_dir);
+        if !full_dir.is_dir() || dir_contains_dll(&full_dir) {
+            continue;
+        }
+
+        let _ = fs::remove_dir_all(&full_dir);
+    }
+}
+
+fn dir_contains_dll(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if dir_contains_dll(&p) {
+                return true;
+            }
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("dll"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn prune_empty_parents(file_path: &Path, stop_root: &Path) {
@@ -1117,5 +1187,68 @@ mod tests {
         let remaining = scan_untracked_mods(&db, spt.path()).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].name, "Shared");
+    }
+
+    #[test]
+    fn uninstall_with_remove_configs_cleans_untracked_runtime_files_without_dll() {
+        let spt = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+
+        let z = spt.path().join("sain.zip");
+        build_zip(
+            &z,
+            &[
+                ("SPT_Runtime/user/mods/FakeMod/FakeMod.dll", b"dll"),
+                ("SPT_Runtime/user/mods/FakeMod/config.json", b"{}"),
+            ],
+        );
+        let r = install_from_zip_inner(
+            &db,
+            spt.path(),
+            &z,
+            &meta(791, "FakeMod", "1.0.0"),
+            false,
+            false,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+
+        // Simulate runtime-created files not present in the original archive.
+        let runtime_file = spt.path().join("SPT_Runtime/user/mods/FakeMod/Presets/MyPreset.json");
+        fs::create_dir_all(runtime_file.parent().unwrap()).unwrap();
+        fs::write(&runtime_file, b"{\"custom\":true}").unwrap();
+
+        uninstall_mod_inner(&db, spt.path(), &r.mod_record.id, true, false).unwrap();
+        assert!(!spt.path().join("SPT_Runtime/user/mods/FakeMod").exists());
+    }
+
+    #[test]
+    fn uninstall_with_remove_configs_preserves_dir_with_untracked_dll() {
+        let spt = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+
+        let z = spt.path().join("shared.zip");
+        build_zip(&z, &[("BepInEx/plugins/SharedDir/a.dll", b"a")]);
+        let r = install_from_zip_inner(
+            &db,
+            spt.path(),
+            &z,
+            &meta(792, "ModA", "1.0.0"),
+            false,
+            false,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+
+        // Sibling untracked DLL in same folder must survive.
+        let other_dll = spt.path().join("BepInEx/plugins/SharedDir/b.dll");
+        fs::write(&other_dll, b"b").unwrap();
+
+        uninstall_mod_inner(&db, spt.path(), &r.mod_record.id, true, false).unwrap();
+        assert!(other_dll.is_file());
     }
 }
