@@ -3,6 +3,20 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-25
+
+### Added
+- **Live download, extraction, and install progress bars**: added real-time progress reporting with percentage, transferred/total bytes, file counts, smoothed speed (EMA), and ETA across Forge mod installs, dependency chains, local `.zip`/`.7z` installs, addons, updates, and pack imports. Progress renders inside **Install Modal** and in a floating bottom-right dock when running background/quick installs.
+- **Auto-translation to Russian**: added automatic EN->RU translation (with SQLite caching, batching, and no API key required) for catalog card teasers, mod/addon descriptions, and version changelogs when the UI language is Russian. Markup, links, images, tabsets, and `<code>`/`<pre>` blocks are preserved untouched and re-sanitized through DOMPurify. Added a **Settings** toggle and a one-click **Original / Translate** button on mod and addon detail pages.
+
+### Changed
+- **Removed artificial mod size caps**: removed the hard download size cap (and 1 GB error message) in Forge downloads, replaced the fixed 300-second total request timeout with a 60-second per-read stall timeout so multi-GB downloads never abort mid-transfer, and removed the 2 GB single-file / 6 GB total uncompressed archive caps (raising entry limit to 100,000 while keeping zip-slip, symlink, and protected SPT core checks).
+- **Updated User-Agent headers**: bumped Forge API, translator, and updater headers to `stash-mod-manager/0.5.0`.
+
+### Fixed
+- **Multiple app windows could be opened**: enforced single-instance mode via `tauri-plugin-single-instance`; launching a second copy now focuses and restores the existing window instead of spawning a duplicate process.
+- **Catalog scroll position reset when returning from a mod card**: replaced single-frame scroll restoration with anchor-card + offset tracking (`data-catalog-key`), a `restoringScroll` guard that prevents spurious scroll events or unmount hooks from wiping saved position, and multi-frame `ResizeObserver` stabilization. Tabset selection in mod descriptions now stays intact when async auto-translation finishes.
+
 ## [0.4.5] - 2026-12-21
 
 ### Added

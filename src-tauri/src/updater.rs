@@ -15,7 +15,7 @@ const GITHUB_LATEST_URL: &str =
     "https://api.github.com/repos/T58574/stash-mod-manager-spt/releases/latest";
 const ALLOWED_REPO_PREFIX: &str =
     "https://github.com/T58574/stash-mod-manager-spt/releases/download/";
-const USER_AGENT: &str = "stash-mod-manager/0.4.5 (+https://github.com/T58574/stash-mod-manager-spt)";
+const USER_AGENT: &str = "stash-mod-manager/0.5.0 (+https://github.com/T58574/stash-mod-manager-spt)";
 const MAX_INSTALLER_BYTES: u64 = 150 * 1024 * 1024; // 150 MiB safety cap
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

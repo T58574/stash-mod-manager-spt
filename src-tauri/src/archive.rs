@@ -10,9 +10,7 @@ use zip::ZipArchive;
 use crate::error::{AppError, AppResult};
 use crate::models::{ArchiveFileEntry, ArchiveInspection};
 
-const MAX_ENTRIES: usize = 50_000;
-const MAX_TOTAL_BYTES: u64 = 6 * 1024 * 1024 * 1024;
-const MAX_SINGLE_FILE: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_ENTRIES: usize = 100_000;
 
 #[derive(Debug, Clone)]
 pub struct StagedFile {
@@ -323,7 +321,6 @@ fn inspect_zip_entries(zip_path: &Path) -> AppResult<Vec<(String, u64)>> {
     }
 
     let mut raw_entries = Vec::new();
-    let mut declared_total: u64 = 0;
 
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
@@ -339,13 +336,6 @@ fn inspect_zip_entries(zip_path: &Path) -> AppResult<Vec<(String, u64)>> {
         let Some(clean) = sanitize_entry_path(&name)? else {
             continue;
         };
-        if entry.size() > MAX_SINGLE_FILE {
-            return Err(AppError::coded("ZIP_TOO_LARGE", "Archive contains a file larger than 2 GB."));
-        }
-        declared_total = declared_total.saturating_add(entry.size());
-        if declared_total > MAX_TOTAL_BYTES {
-            return Err(AppError::coded("ZIP_TOO_LARGE", "Archive uncompressed size exceeds 6 GB."));
-        }
         raw_entries.push((clean, entry.size()));
     }
     Ok(raw_entries)
@@ -359,7 +349,6 @@ fn inspect_sevenz_entries(path: &Path) -> AppResult<Vec<(String, u64)>> {
     }
 
     let mut raw_entries = Vec::new();
-    let mut declared_total: u64 = 0;
 
     for entry in files {
         if entry.is_directory || entry.is_anti_item {
@@ -368,19 +357,21 @@ fn inspect_sevenz_entries(path: &Path) -> AppResult<Vec<(String, u64)>> {
         let Some(clean) = sanitize_entry_path(entry.name())? else {
             continue;
         };
-        if entry.size > MAX_SINGLE_FILE {
-            return Err(AppError::coded("ZIP_TOO_LARGE", "Archive contains a file larger than 2 GB."));
-        }
-        declared_total = declared_total.saturating_add(entry.size);
-        if declared_total > MAX_TOTAL_BYTES {
-            return Err(AppError::coded("ZIP_TOO_LARGE", "Archive uncompressed size exceeds 6 GB."));
-        }
         raw_entries.push((clean, entry.size));
     }
     Ok(raw_entries)
 }
 
+#[cfg(test)]
 pub fn extract_to_staging(zip_path: &Path, staging_dir: &Path) -> AppResult<(ArchiveInspection, Vec<StagedFile>)> {
+    extract_to_staging_with_progress(zip_path, staging_dir, None)
+}
+
+pub fn extract_to_staging_with_progress(
+    zip_path: &Path,
+    staging_dir: &Path,
+    mut on_progress: Option<&mut (dyn FnMut(u64, u64, usize, usize) + Send)>,
+) -> AppResult<(ArchiveInspection, Vec<StagedFile>)> {
     let inspection = inspect_zip(zip_path)?;
     if staging_dir.exists() {
         fs::remove_dir_all(staging_dir)?;
@@ -392,11 +383,31 @@ pub fn extract_to_staging(zip_path: &Path, staging_dir: &Path) -> AppResult<(Arc
         .iter()
         .map(|f| (f.raw_path.clone(), f))
         .collect();
+    let expected_bytes = inspection.total_bytes;
+    let expected_files = inspection.files.len();
+
+    if let Some(cb) = on_progress.as_deref_mut() {
+        cb(0, expected_bytes, 0, expected_files);
+    }
 
     let staged = if is_sevenz_file(zip_path) {
-        extract_sevenz_wanted(zip_path, staging_dir, &wanted)?
+        extract_sevenz_wanted(
+            zip_path,
+            staging_dir,
+            &wanted,
+            expected_bytes,
+            expected_files,
+            on_progress,
+        )?
     } else {
-        extract_zip_wanted(zip_path, staging_dir, &wanted)?
+        extract_zip_wanted(
+            zip_path,
+            staging_dir,
+            &wanted,
+            expected_bytes,
+            expected_files,
+            on_progress,
+        )?
     };
 
     Ok((inspection, staged))
@@ -407,6 +418,10 @@ fn stream_entry_to_file(
     meta: &ArchiveFileEntry,
     staging_dir: &Path,
     total_written: &mut u64,
+    expected_bytes: u64,
+    files_done: usize,
+    expected_files: usize,
+    on_progress: &mut Option<&mut (dyn FnMut(u64, u64, usize, usize) + Send)>,
 ) -> AppResult<StagedFile> {
     let dest = staging_dir.join(&meta.rel_path);
     if let Some(parent) = dest.parent() {
@@ -425,13 +440,11 @@ fn stream_entry_to_file(
         }
         written = written.saturating_add(n as u64);
         *total_written = total_written.saturating_add(n as u64);
-        if written > MAX_SINGLE_FILE || *total_written > MAX_TOTAL_BYTES {
-            drop(out);
-            let _ = fs::remove_dir_all(staging_dir);
-            return Err(AppError::coded("ZIP_TOO_LARGE", "Archive decompressed beyond allowed safety limits."));
-        }
         hasher.update(&buf[..n]);
         io::Write::write_all(&mut out, &buf[..n])?;
+        if let Some(cb) = on_progress.as_deref_mut() {
+            cb(*total_written, expected_bytes.max(*total_written), files_done, expected_files);
+        }
     }
 
     Ok(StagedFile {
@@ -448,10 +461,14 @@ fn extract_zip_wanted(
     zip_path: &Path,
     staging_dir: &Path,
     wanted: &std::collections::HashMap<String, &ArchiveFileEntry>,
+    expected_bytes: u64,
+    expected_files: usize,
+    mut on_progress: Option<&mut (dyn FnMut(u64, u64, usize, usize) + Send)>,
 ) -> AppResult<Vec<StagedFile>> {
     let file = File::open(zip_path)?;
     let mut archive = ZipArchive::new(file)?;
     let mut total_written: u64 = 0;
+    let mut files_done: usize = 0;
     let mut staged = Vec::with_capacity(wanted.len());
 
     for i in 0..archive.len() {
@@ -466,7 +483,20 @@ fn extract_zip_wanted(
         let Some(meta) = wanted.get(&clean) else {
             continue;
         };
-        staged.push(stream_entry_to_file(&mut entry, meta, staging_dir, &mut total_written)?);
+        staged.push(stream_entry_to_file(
+            &mut entry,
+            meta,
+            staging_dir,
+            &mut total_written,
+            expected_bytes,
+            files_done,
+            expected_files,
+            &mut on_progress,
+        )?);
+        files_done += 1;
+        if let Some(cb) = on_progress.as_deref_mut() {
+            cb(total_written, expected_bytes.max(total_written), files_done, expected_files);
+        }
     }
 
     staged.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -477,9 +507,13 @@ fn extract_sevenz_wanted(
     path: &Path,
     staging_dir: &Path,
     wanted: &std::collections::HashMap<String, &ArchiveFileEntry>,
+    expected_bytes: u64,
+    expected_files: usize,
+    mut on_progress: Option<&mut (dyn FnMut(u64, u64, usize, usize) + Send)>,
 ) -> AppResult<Vec<StagedFile>> {
     let mut reader = ArchiveReader::open(path, Password::empty())?;
     let mut total_written: u64 = 0;
+    let mut files_done: usize = 0;
     let mut staged = Vec::with_capacity(wanted.len());
     let mut extract_err: Option<AppError> = None;
 
@@ -498,8 +532,21 @@ fn extract_sevenz_wanted(
         let Some(meta) = wanted.get(&clean) else {
             return Ok(true);
         };
-        match stream_entry_to_file(data, meta, staging_dir, &mut total_written) {
+        match stream_entry_to_file(
+            data,
+            meta,
+            staging_dir,
+            &mut total_written,
+            expected_bytes,
+            files_done,
+            expected_files,
+            &mut on_progress,
+        ) {
             Ok(sf) => {
+                files_done += 1;
+                if let Some(cb) = on_progress.as_deref_mut() {
+                    cb(total_written, expected_bytes.max(total_written), files_done, expected_files);
+                }
                 staged.push(sf);
                 Ok(true)
             }

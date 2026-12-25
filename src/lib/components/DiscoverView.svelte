@@ -26,6 +26,8 @@
     fromCache: boolean;
     brokenThumbs: Record<string, boolean>;
     scrollTop: number;
+    anchorKey: string | null;
+    anchorOffset: number;
   }
 
   const saved: DiscoverCache = {
@@ -48,6 +50,8 @@
     fromCache: false,
     brokenThumbs: {},
     scrollTop: 0,
+    anchorKey: null,
+    anchorOffset: 0,
   };
 </script>
 
@@ -61,12 +65,14 @@
   import type { Dict } from "../i18n/en";
   import { translateError } from "../i18n";
   import { categoryLabel, formatNumber, minorBranch, proxyForgeImg } from "../utils/format";
+  import { getCachedTranslation, shouldTranslateText, translateTexts } from "../utils/translate";
 
   let {
     dict,
     lang,
     sptVersion,
     defaultFikaOnly,
+    autoTranslate = true,
     installedMods,
     quickInstallingKey = null,
     onSelectMod,
@@ -78,6 +84,7 @@
     lang: string;
     sptVersion: string | null;
     defaultFikaOnly: boolean;
+    autoTranslate?: boolean;
     installedMods: InstalledMod[];
     quickInstallingKey?: string | null;
     onSelectMod: (modId: number) => void;
@@ -110,6 +117,60 @@
   let sentinelEl = $state<HTMLDivElement | null>(null);
   let showTopBtn = $state(saved.scrollTop > 520);
   let restoredScroll = false;
+  let restoringScroll = false;
+  let restoreCleanup: (() => void) | null = null;
+  let translatedTeasers = $state<Record<string, string>>({});
+  let inFlightTranslateKeys = new Set<string>();
+  let destroyed = false;
+
+  function teaserText(key: string, original: string | null | undefined): string {
+    if (!original) return "";
+    if (lang !== "ru" || !autoTranslate) return original;
+    return translatedTeasers[key] ?? getCachedTranslation(original, lang) ?? original;
+  }
+
+  $effect(() => {
+    if (lang !== "ru" || !autoTranslate) return;
+    const entries =
+      catalogTab === "mods"
+        ? items.map((m) => ({ key: `m-${m.id}`, text: m.teaser ?? "" }))
+        : addons.map((a) => ({ key: `a-${a.id}`, text: a.teaser ?? "" }));
+
+    const pending: { key: string; text: string }[] = [];
+    for (const entry of entries) {
+      if (!entry.text || !shouldTranslateText(entry.text, lang)) continue;
+      if (translatedTeasers[entry.key] || inFlightTranslateKeys.has(entry.key)) continue;
+      const cached = getCachedTranslation(entry.text, lang);
+      if (cached) {
+        translatedTeasers[entry.key] = cached;
+        continue;
+      }
+      pending.push(entry);
+      inFlightTranslateKeys.add(entry.key);
+    }
+    if (pending.length === 0) return;
+
+    translateTexts(
+      pending.map((p) => p.text),
+      lang
+    )
+      .then((res) => {
+        if (destroyed) return;
+        const next: Record<string, string> = {};
+        for (let i = 0; i < pending.length; i++) {
+          const val = res[i];
+          if (val && val !== pending[i].text) {
+            next[pending[i].key] = val;
+          }
+        }
+        if (Object.keys(next).length > 0) {
+          translatedTeasers = { ...translatedTeasers, ...next };
+        }
+      })
+      .finally(() => {
+        for (const p of pending) inFlightTranslateKeys.delete(p.key);
+      });
+  });
 
   const installedIds = $derived(
     new Set(
@@ -152,9 +213,115 @@
     saved.lastPage = lastPage;
     saved.fromCache = fromCache;
     saved.brokenThumbs = brokenThumbs;
-    if (includeScroll && scrollEl) {
+    if (includeScroll && scrollEl && !restoringScroll) {
       saved.scrollTop = scrollEl.scrollTop;
     }
+  }
+
+  function captureAnchor(key: string) {
+    if (!scrollEl) return;
+    saved.scrollTop = scrollEl.scrollTop;
+    const card = scrollEl.querySelector(`[data-catalog-key="${key}"]`) as HTMLElement | null;
+    if (card) {
+      const rootRect = scrollEl.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      saved.anchorKey = key;
+      saved.anchorOffset = cardRect.top - rootRect.top;
+    } else {
+      saved.anchorKey = null;
+      saved.anchorOffset = 0;
+    }
+  }
+
+  function applySavedScroll(el: HTMLDivElement): boolean {
+    const targetTop = saved.scrollTop;
+    if (saved.anchorKey) {
+      const card = el.querySelector(`[data-catalog-key="${saved.anchorKey}"]`) as HTMLElement | null;
+      if (card) {
+        const rootRect = el.getBoundingClientRect();
+        const cardRect = card.getBoundingClientRect();
+        const currentCardTopInScroll = el.scrollTop + (cardRect.top - rootRect.top);
+        const desired = Math.max(0, currentCardTopInScroll - saved.anchorOffset);
+        el.scrollTop = desired;
+        showTopBtn = el.scrollTop > 520;
+        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+        return Math.abs(el.scrollTop - Math.min(desired, maxScroll)) <= 2 && maxScroll >= desired - 2;
+      }
+    }
+    el.scrollTop = targetTop;
+    showTopBtn = el.scrollTop > 520;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    return targetTop === 0 || (maxScroll >= targetTop - 2 && Math.abs(el.scrollTop - targetTop) <= 2);
+  }
+
+  function startScrollRestore(el: HTMLDivElement) {
+    restoreCleanup?.();
+    if (saved.scrollTop <= 0 && !saved.anchorKey) {
+      restoredScroll = true;
+      restoringScroll = false;
+      return;
+    }
+    restoredScroll = true;
+    restoringScroll = true;
+
+    let finished = false;
+    let rafId = 0;
+    let timerId = 0;
+    let ro: ResizeObserver | null = null;
+
+    const finish = (keepCurrent: boolean) => {
+      if (finished) return;
+      finished = true;
+      restoringScroll = false;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
+      ro?.disconnect();
+      el.removeEventListener("wheel", onUserInteract);
+      el.removeEventListener("pointerdown", onUserInteract);
+      el.removeEventListener("touchstart", onUserInteract);
+      el.removeEventListener("keydown", onUserInteract);
+      if (keepCurrent) {
+        saved.scrollTop = el.scrollTop;
+        showTopBtn = el.scrollTop > 520;
+      }
+      restoreCleanup = null;
+    };
+
+    const onUserInteract = () => finish(true);
+
+    const attempt = () => {
+      if (finished || !scrollEl) return;
+      const settled = applySavedScroll(scrollEl);
+      if (settled && scrollEl.scrollHeight > scrollEl.clientHeight) {
+        // Re-check once on the next frame in case grid/images adjust height right after mount.
+        rafId = requestAnimationFrame(() => {
+          if (finished || !scrollEl) return;
+          applySavedScroll(scrollEl);
+        });
+      }
+    };
+
+    el.addEventListener("wheel", onUserInteract, { passive: true });
+    el.addEventListener("pointerdown", onUserInteract, { passive: true });
+    el.addEventListener("touchstart", onUserInteract, { passive: true });
+    el.addEventListener("keydown", onUserInteract);
+
+    // Apply synchronously and on subsequent layout frames while grid settles.
+    attempt();
+    rafId = requestAnimationFrame(() => {
+      attempt();
+      rafId = requestAnimationFrame(attempt);
+    });
+
+    const content = el.firstElementChild;
+    if (content && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => attempt());
+      ro.observe(content);
+      ro.observe(el);
+    }
+
+    timerId = window.setTimeout(() => finish(false), 600);
+    restoreCleanup = () => finish(false);
   }
 
   $effect(() => {
@@ -186,20 +353,16 @@
     }
 
     if (!restoredScroll && scrollEl && (items.length > 0 || addons.length > 0)) {
-      restoredScroll = true;
-      const target = saved.scrollTop;
-      requestAnimationFrame(() => {
-        if (scrollEl) {
-          scrollEl.scrollTop = target;
-          showTopBtn = target > 520;
-        }
-      });
+      startScrollRestore(scrollEl);
     }
   });
 
-  // Persist filter draft on unmount without clobbering scrollTop before rAF restore completes.
+  // Persist filter draft on unmount without clobbering scrollTop while restore is in flight.
   onDestroy(() => {
-    persistState(restoredScroll);
+    destroyed = true;
+    const canSaveScroll = restoredScroll && !restoringScroll;
+    restoreCleanup?.();
+    persistState(canSaveScroll);
   });
 
   async function loadPage(targetPage: number, append = false) {
@@ -209,7 +372,11 @@
     } else {
       loading = true;
       errorMsg = null;
+      restoreCleanup?.();
+      restoringScroll = false;
       saved.scrollTop = 0;
+      saved.anchorKey = null;
+      saved.anchorOffset = 0;
       if (scrollEl) scrollEl.scrollTop = 0;
       showTopBtn = false;
     }
@@ -285,12 +452,15 @@
   });
 
   function onScroll() {
+    if (restoringScroll) return;
     const top = scrollEl?.scrollTop ?? 0;
     saved.scrollTop = top;
     showTopBtn = top > 520;
   }
 
   function scrollToTop() {
+    saved.anchorKey = null;
+    saved.anchorOffset = 0;
     scrollEl?.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -307,12 +477,18 @@
   }
 
   function openMod(modId: number) {
-    persistState();
+    restoreCleanup?.();
+    restoringScroll = false;
+    captureAnchor(`m-${modId}`);
+    persistState(false);
     onSelectMod(modId);
   }
 
   function openAddon(addonId: number) {
-    persistState();
+    restoreCleanup?.();
+    restoringScroll = false;
+    captureAnchor(`a-${addonId}`);
+    persistState(false);
     onSelectAddon(addonId);
   }
 </script>
@@ -434,7 +610,7 @@
           {@const isInstalled = installedAddonIds.has(addon.id)}
           {@const busyKey = `addon:${addon.id}`}
           {@const isBusy = quickInstallingKey === busyKey}
-          <article class="card">
+          <article class="card" data-catalog-key={`a-${addon.id}`}>
             <button type="button" class="card-open" onclick={() => openAddon(addon.id)}>
               <div class="card-media">
                 {#if addon.thumbnail && !brokenThumbs[`a-${addon.id}`]}
@@ -461,7 +637,7 @@
                 <div class="card-author">
                   {addon.ownerName}{#if addon.parentModName} ({addon.parentModName}){/if}
                 </div>
-                <p class="card-teaser">{addon.teaser ?? ""}</p>
+                <p class="card-teaser">{teaserText(`a-${addon.id}`, addon.teaser)}</p>
               </div>
             </button>
 
@@ -526,7 +702,7 @@
           {@const isInstalled = installedIds.has(mod.id)}
           {@const busyKey = `mod:${mod.id}`}
           {@const isBusy = quickInstallingKey === busyKey}
-          <article class="card">
+          <article class="card" data-catalog-key={`m-${mod.id}`}>
             <button type="button" class="card-open" onclick={() => openMod(mod.id)}>
               <div class="card-media">
                 {#if mod.thumbnail && !brokenThumbs[`m-${mod.id}`]}
@@ -551,7 +727,7 @@
               <div class="card-main">
                 <div class="card-title">{mod.name}</div>
                 <div class="card-author">{mod.ownerName}</div>
-                <p class="card-teaser">{mod.teaser ?? ""}</p>
+                <p class="card-teaser">{teaserText(`m-${mod.id}`, mod.teaser)}</p>
               </div>
             </button>
 
@@ -736,6 +912,7 @@
   .page-scroll {
     flex: 1;
     overflow-y: auto;
+    overflow-anchor: none;
     padding: 0 26px 26px;
   }
 

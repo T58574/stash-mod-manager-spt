@@ -120,6 +120,13 @@ impl Database {
                 payload TEXT NOT NULL,
                 fetched_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS translation_cache (
+                cache_key TEXT PRIMARY KEY,
+                target_lang TEXT NOT NULL,
+                translated TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             ",
         )?;
 
@@ -220,6 +227,9 @@ impl Database {
         if let Some(v) = self.get_setting("onboarding_done")? {
             s.onboarding_done = v == "true";
         }
+        if let Some(v) = self.get_setting("auto_translate")? {
+            s.auto_translate = v == "true";
+        }
         s.active_profile_id = self
             .get_setting("active_profile_id")?
             .and_then(|v| v.parse::<i64>().ok())
@@ -246,6 +256,10 @@ impl Database {
         self.set_setting(
             "onboarding_done",
             if s.onboarding_done { "true" } else { "false" },
+        )?;
+        self.set_setting(
+            "auto_translate",
+            if s.auto_translate { "true" } else { "false" },
         )?;
         self.set_setting(
             "active_profile_id",
@@ -298,6 +312,37 @@ impl Database {
     pub fn clear_api_cache(&self) -> AppResult<()> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.execute("DELETE FROM api_cache", [])?;
+        conn.execute("DELETE FROM translation_cache", [])?;
+        Ok(())
+    }
+
+    pub fn get_translation(&self, cache_key: &str) -> AppResult<Option<String>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let val = conn
+            .query_row(
+                "SELECT translated FROM translation_cache WHERE cache_key = ?1",
+                params![cache_key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(val)
+    }
+
+    pub fn set_translation(
+        &self,
+        cache_key: &str,
+        target_lang: &str,
+        translated: &str,
+    ) -> AppResult<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO translation_cache (cache_key, target_lang, translated, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(cache_key) DO UPDATE SET
+                 translated = excluded.translated,
+                 updated_at = excluded.updated_at",
+            params![cache_key, target_lang, translated, now_unix() as i64],
+        )?;
         Ok(())
     }
 

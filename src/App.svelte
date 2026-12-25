@@ -1,5 +1,6 @@
 <script lang="ts">
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { Upload, X } from "@lucide/svelte";
 
@@ -11,6 +12,7 @@
     type ForgeDependencyItem,
     type ImportModlistPlan,
     type InstallMetaInput,
+    type InstallProgressEvent,
     type InstalledMod,
     type ModProfile,
     type RunningProcesses,
@@ -33,6 +35,7 @@
   import AiPackModal from "./lib/components/AiPackModal.svelte";
   import Lightbox from "./lib/components/Lightbox.svelte";
   import ToastHost, { type ToastItem } from "./lib/components/ToastHost.svelte";
+  import ProgressBar from "./lib/components/ProgressBar.svelte";
   import { formatBytes } from "./lib/utils/format";
 
   let settings = $state<AppSettings | null>(null);
@@ -68,6 +71,8 @@
   let quickInstallingKey = $state<string | null>(null);
   let installPayload = $state<InstallModalPayload | null>(null);
   let installBusy = $state(false);
+  let installProgress = $state<InstallProgressEvent | null>(null);
+  let progressClearTimer: number | null = null;
   let draggingZip = $state(false);
 
   let lightbox = $state<{ images: string[]; index: number } | null>(null);
@@ -147,6 +152,30 @@
     boot();
     const timer = window.setInterval(refreshProcesses, 4000);
     let unlisten: (() => void) | undefined;
+    let unlistenProgress: (() => void) | undefined;
+
+    listen<InstallProgressEvent>("install-progress", (event) => {
+      const p = event.payload;
+      if (progressClearTimer !== null) {
+        window.clearTimeout(progressClearTimer);
+        progressClearTimer = null;
+      }
+      if (p.phase === "error") {
+        installProgress = null;
+        return;
+      }
+      installProgress = p;
+      if (p.phase === "done") {
+        progressClearTimer = window.setTimeout(() => {
+          installProgress = null;
+          progressClearTimer = null;
+        }, 1200);
+      }
+    })
+      .then((fn) => {
+        unlistenProgress = fn;
+      })
+      .catch(() => {});
 
     getCurrentWebview()
       .onDragDropEvent((event) => {
@@ -177,7 +206,9 @@
 
     return () => {
       window.clearInterval(timer);
+      if (progressClearTimer !== null) window.clearTimeout(progressClearTimer);
       unlisten?.();
+      unlistenProgress?.();
     };
   });
 
@@ -787,6 +818,7 @@
             {dict}
             {lang}
             addonId={detailAddonId}
+            autoTranslate={settings.autoTranslate !== false}
             installedAddon={installedMods.find((m) => m.itemKind === "addon" && m.forgeId === detailAddonId)}
             installing={installBusy}
             onBack={() => (detailAddonId = null)}
@@ -799,6 +831,7 @@
             {dict}
             {lang}
             modId={detailModId}
+            autoTranslate={settings.autoTranslate !== false}
             installedMod={installedMods.find((m) => m.itemKind === "mod" && m.forgeId === detailModId)}
             installing={installBusy}
             onBack={() => (detailModId = null)}
@@ -812,6 +845,7 @@
             {lang}
             sptVersion={effectiveVersion}
             defaultFikaOnly={settings.fikaOnly}
+            autoTranslate={settings.autoTranslate !== false}
             {installedMods}
             {quickInstallingKey}
             onSelectMod={(id) => {
@@ -874,12 +908,20 @@
 {#if installPayload}
   <InstallModal
     {dict}
+    {lang}
     payload={installPayload}
     busy={installBusy}
+    progress={installProgress}
     onCancel={() => !installBusy && (installPayload = null)}
     onConfirmForge={handleConfirmForgeInstall}
     onConfirmLocal={handleConfirmLocalInstall}
   />
+{/if}
+
+{#if installProgress && !installPayload}
+  <div class="progress-dock" role="status" aria-live="polite">
+    <ProgressBar {dict} {lang} progress={installProgress} compact />
+  </div>
 {/if}
 
 {#if lightbox}
@@ -1218,5 +1260,13 @@
     display: flex;
     gap: 8px;
     margin-left: auto;
+  }
+
+  .progress-dock {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 85;
+    width: min(390px, calc(100vw - 40px));
   }
 </style>

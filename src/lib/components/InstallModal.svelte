@@ -4,10 +4,12 @@
     ForgeDependencyItem,
     ForgeInstallPlan,
     InstallMetaInput,
+    InstallProgressEvent,
     LocalMatchResult,
   } from "../api/backend";
   import type { Dict } from "../i18n/en";
   import { formatBytes, proxyForgeImg } from "../utils/format";
+  import ProgressBar from "./ProgressBar.svelte";
 
   export type InstallModalPayload =
     | { kind: "forge"; plan: ForgeInstallPlan }
@@ -15,15 +17,19 @@
 
   let {
     dict,
+    lang,
     payload,
     busy,
+    progress = null,
     onCancel,
     onConfirmForge,
     onConfirmLocal,
   }: {
     dict: Dict;
+    lang: string;
     payload: InstallModalPayload;
     busy: boolean;
+    progress?: InstallProgressEvent | null;
     onCancel: () => void;
     onConfirmForge: (opts: {
       modId: number;
@@ -174,6 +180,10 @@
     </div>
 
     <div class="modal-body">
+      {#if busy && progress}
+        <ProgressBar {dict} {lang} {progress} />
+      {/if}
+
       {#if payload.kind === "forge"}
         <div class="summary-row">
           {#if payload.plan.modDetail.thumbnail}

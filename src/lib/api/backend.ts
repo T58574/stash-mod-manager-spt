@@ -7,7 +7,24 @@ export interface AppSettings {
   fikaOnly: boolean;
   keepArchiveBackups: boolean;
   onboardingDone: boolean;
+  autoTranslate?: boolean;
   activeProfileId?: number | null;
+}
+
+export interface InstallProgressEvent {
+  taskId: string;
+  modName: string;
+  itemKind: string;
+  phase: "downloading" | "extracting" | "installing" | "done" | "error";
+  currentItem: number;
+  totalItems: number;
+  bytesDone: number;
+  bytesTotal: number | null;
+  filesDone: number;
+  filesTotal: number;
+  speedBps: number;
+  etaSeconds: number | null;
+  message: string | null;
 }
 
 export interface SptInspection {
@@ -579,4 +596,6 @@ export const api = {
       installerUrl,
       checksumUrl,
     }),
+  translateTexts: (texts: string[], targetLang: string) =>
+    invoke<string[]>("translate_texts", { texts, targetLang }),
 };

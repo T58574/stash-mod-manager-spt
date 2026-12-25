@@ -2,37 +2,148 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tauri::{AppHandle, Manager, State};
+use std::time::Instant;
+
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::archive::inspect_zip;
 use crate::db::{now_iso_utc, now_unix, Database};
 use crate::error::{AppError, AppResult};
 use crate::forge::ForgeClient;
 use crate::installer::{
-    adopt_untracked_mods, backups_dir, detect_conflicts, dir_size, install_from_zip, manager_dir,
-    scan_untracked_mods, staging_dir, toggle_mod, uninstall_mod,
+    adopt_untracked_mods, backups_dir, detect_conflicts, dir_size, install_from_zip_with_progress,
+    manager_dir, scan_untracked_mods, staging_dir, toggle_mod, uninstall_mod,
 };
 use crate::logs::{list_log_sources as scan_log_sources, read_log_tail};
 use crate::models::{
     AdoptExistingResult, AppSettings, CacheStats, ConflictEntry, DiskModCandidate,
-    ExportedModEntry, ForgeAddonDetail,
-    ForgeAddonSearchResponse, ForgeCategory, ForgeDependencyItem, ForgeInstallPlan,
-    ForgeModDetail, ForgeSearchParams, ForgeSearchResponse, ForgeSptVersion, ImportModlistItem,
-    ImportModlistPlan, InstallMetaInput, InstallResult, InstalledMod, LocalMatchResult,
-    LogContentResponse, LogSourceInfo, ModDependencyRecord, ModProfile, ModlistExport,
-    ProfileSwitchResult, RelinkModResult, RunningProcesses, SptInspection, ToggleResult,
-    UninstallResult, UpdatesResponse,
+    ExportedModEntry, ForgeAddonDetail, ForgeAddonSearchResponse, ForgeCategory,
+    ForgeDependencyItem, ForgeInstallPlan, ForgeModDetail, ForgeSearchParams, ForgeSearchResponse,
+    ForgeSptVersion, ImportModlistItem, ImportModlistPlan, InstallMetaInput, InstallProgressEvent,
+    InstallResult, InstalledMod, LocalMatchResult, LogContentResponse, LogSourceInfo,
+    ModDependencyRecord, ModProfile, ModlistExport, ProfileSwitchResult, RelinkModResult,
+    RunningProcesses, SptInspection, ToggleResult, UninstallResult, UpdatesResponse,
 };
 use crate::modpack::parse_import_payload;
 use crate::spt::{
     check_running_processes, check_spt_compat, detect_spt_roots, inspect_spt_root,
     launch_spt_launcher, launch_spt_server,
 };
+use crate::translator::Translator;
+
+const INSTALL_PROGRESS_EVENT: &str = "install-progress";
 
 pub struct AppState {
     pub db: Arc<Database>,
     pub forge: ForgeClient,
+    pub translator: Translator,
     pub img_cache_dir: PathBuf,
+}
+
+fn emit_install_progress(app: &AppHandle, event: InstallProgressEvent) {
+    let _ = app.emit(INSTALL_PROGRESS_EVENT, event);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_install_with_progress(
+    app: &AppHandle,
+    db: &Arc<Database>,
+    root: &Path,
+    zip_path: &Path,
+    meta: InstallMetaInput,
+    overwrite_conflicts: bool,
+    keep_backup: bool,
+    existing_mod_id: Option<String>,
+    task_id: &str,
+    mod_name: &str,
+    item_kind: &str,
+    current_item: usize,
+    total_items: usize,
+) -> AppResult<InstallResult> {
+    let app_clone = app.clone();
+    let db_clone = db.clone();
+    let root_buf = root.to_path_buf();
+    let zip_buf = zip_path.to_path_buf();
+    let task_id_owned = task_id.to_string();
+    let mod_name_owned = mod_name.to_string();
+    let item_kind_owned = item_kind.to_string();
+
+    tokio::task::spawn_blocking(move || {
+        let mut last_phase = String::new();
+        let mut phase_start = Instant::now();
+        let mut last_emit = phase_start;
+        let mut last_bytes: u64 = 0;
+        let mut ema_speed: f64 = 0.0;
+
+        let mut cb = |phase: &str, bytes_done: u64, bytes_total: u64, files_done: usize, files_total: usize| {
+            let now = Instant::now();
+            let phase_changed = phase != last_phase;
+            if phase_changed {
+                last_phase = phase.to_string();
+                phase_start = now;
+                last_emit = now;
+                last_bytes = bytes_done;
+                ema_speed = 0.0;
+            }
+            let is_complete = files_total > 0 && files_done >= files_total && bytes_done >= bytes_total;
+            let dt = now.duration_since(last_emit).as_secs_f64();
+            if !phase_changed && !is_complete && dt < 0.12 {
+                return;
+            }
+            if dt > 0.01 && bytes_done >= last_bytes {
+                let instant = (bytes_done - last_bytes) as f64 / dt;
+                ema_speed = if ema_speed <= 0.0 {
+                    instant
+                } else {
+                    ema_speed * 0.65 + instant * 0.35
+                };
+            } else if is_complete && ema_speed <= 0.0 {
+                let total_elapsed = now.duration_since(phase_start).as_secs_f64().max(0.001);
+                ema_speed = bytes_done as f64 / total_elapsed;
+            }
+            let eta = if is_complete {
+                Some(0.0)
+            } else if bytes_total > bytes_done && ema_speed > 1.0 {
+                Some((bytes_total - bytes_done) as f64 / ema_speed)
+            } else {
+                None
+            };
+            last_emit = now;
+            last_bytes = bytes_done;
+
+            emit_install_progress(
+                &app_clone,
+                InstallProgressEvent {
+                    task_id: task_id_owned.clone(),
+                    mod_name: mod_name_owned.clone(),
+                    item_kind: item_kind_owned.clone(),
+                    phase: phase.to_string(),
+                    current_item,
+                    total_items,
+                    bytes_done,
+                    bytes_total: (bytes_total > 0).then_some(bytes_total),
+                    files_done,
+                    files_total,
+                    speed_bps: ema_speed,
+                    eta_seconds: eta,
+                    message: None,
+                },
+            );
+        };
+
+        install_from_zip_with_progress(
+            &db_clone,
+            &root_buf,
+            &zip_buf,
+            &meta,
+            overwrite_conflicts,
+            keep_backup,
+            existing_mod_id.as_deref(),
+            &mut cb,
+        )
+    })
+    .await
+    .map_err(|e| AppError::coded("INTERNAL_ERROR", format!("Install task failed: {e}")))?
 }
 
 fn require_spt_root(db: &Database) -> AppResult<PathBuf> {
@@ -280,6 +391,7 @@ pub async fn get_forge_install_plan(
 
 #[tauri::command]
 pub async fn install_forge_mod(
+    app: AppHandle,
     state: State<'_, AppState>,
     mod_id: i64,
     version_id: Option<i64>,
@@ -312,58 +424,102 @@ pub async fn install_forge_mod(
         Vec::new()
     };
 
+    let mut ordered_deps = Vec::new();
+    if install_dependencies && !raw_deps.is_empty() {
+        let mut seen = HashSet::new();
+        flatten_deps(&raw_deps, &mut ordered_deps, &mut seen);
+        ordered_deps.retain(|d| {
+            d.latest_compatible_version
+                .as_ref()
+                .and_then(|v| v.link.as_ref())
+                .is_some()
+        });
+    }
+
+    let total_items = ordered_deps.len() + 1;
+    let task_id = format!("mod-{mod_id}-{}", now_unix());
     let mut results = Vec::new();
     let dl_dir = staging_dir(&root, &format!("downloads-{}", now_unix()));
     std::fs::create_dir_all(&dl_dir)?;
 
     let install_op = async {
-        if install_dependencies && !raw_deps.is_empty() {
-            let mut ordered = Vec::new();
-            let mut seen = HashSet::new();
-            flatten_deps(&raw_deps, &mut ordered, &mut seen);
-
-            for dep in ordered {
-                let Some(dep_ver) = dep.latest_compatible_version else {
-                    continue;
-                };
-                let Some(dep_url) = dep_ver.link else {
-                    continue;
-                };
-                let zip_path = dl_dir.join(format!("dep-{}-{}.zip", dep.id, dep_ver.id));
-                state.forge.download_archive(&dep_url, &zip_path).await?;
-                let dep_detail = state.forge.get_mod_detail(&state.db, dep.id, false).await.ok();
-                let dep_meta = InstallMetaInput {
-                    item_kind: "mod".to_string(),
-                    forge_id: Some(dep.id),
-                    guid: dep.guid.clone(),
-                    name: dep.name.clone(),
-                    slug: Some(dep.slug.clone()),
-                    author: dep_detail.as_ref().map(|d| d.summary.owner_name.clone()),
-                    version: dep_ver.version.clone(),
-                    version_id: Some(dep_ver.id),
-                    summary: dep_detail.as_ref().and_then(|d| d.summary.teaser.clone()),
-                    thumbnail_url: dep_detail.as_ref().and_then(|d| d.summary.thumbnail.clone()),
-                    detail_url: dep_detail.as_ref().and_then(|d| d.summary.detail_url.clone()),
-                    spt_constraint: dep_detail
-                        .as_ref()
-                        .and_then(|d| d.versions.iter().find(|v| v.id == dep_ver.id))
-                        .and_then(|v| v.spt_version_constraint.clone()),
-                    fika_compat: dep_ver.fika_compatibility.clone(),
-                    source: "forge".to_string(),
-                    dependencies: Vec::new(),
-                };
-                let existing = state.db.find_mod_by_forge_id(dep.id)?;
-                let res = install_from_zip(
-                    &state.db,
-                    &root,
+        for (idx, dep) in ordered_deps.into_iter().enumerate() {
+            let current_item = idx + 1;
+            let Some(dep_ver) = dep.latest_compatible_version else {
+                continue;
+            };
+            let Some(dep_url) = dep_ver.link else {
+                continue;
+            };
+            let zip_path = dl_dir.join(format!("dep-{}-{}.zip", dep.id, dep_ver.id));
+            let dep_name = dep.name.clone();
+            state
+                .forge
+                .download_archive_with_progress(
+                    &dep_url,
                     &zip_path,
-                    &dep_meta,
-                    overwrite_conflicts,
-                    settings.keep_archive_backups,
-                    existing.as_deref(),
-                )?;
-                results.push(res);
-            }
+                    dep_ver.content_length,
+                    |bytes_done, bytes_total, speed_bps, eta_seconds| {
+                        emit_install_progress(
+                            &app,
+                            InstallProgressEvent {
+                                task_id: task_id.clone(),
+                                mod_name: dep_name.clone(),
+                                item_kind: "dep".to_string(),
+                                phase: "downloading".to_string(),
+                                current_item,
+                                total_items,
+                                bytes_done,
+                                bytes_total,
+                                files_done: 0,
+                                files_total: 0,
+                                speed_bps,
+                                eta_seconds,
+                                message: None,
+                            },
+                        );
+                    },
+                )
+                .await?;
+            let dep_detail = state.forge.get_mod_detail(&state.db, dep.id, false).await.ok();
+            let dep_meta = InstallMetaInput {
+                item_kind: "mod".to_string(),
+                forge_id: Some(dep.id),
+                guid: dep.guid.clone(),
+                name: dep.name.clone(),
+                slug: Some(dep.slug.clone()),
+                author: dep_detail.as_ref().map(|d| d.summary.owner_name.clone()),
+                version: dep_ver.version.clone(),
+                version_id: Some(dep_ver.id),
+                summary: dep_detail.as_ref().and_then(|d| d.summary.teaser.clone()),
+                thumbnail_url: dep_detail.as_ref().and_then(|d| d.summary.thumbnail.clone()),
+                detail_url: dep_detail.as_ref().and_then(|d| d.summary.detail_url.clone()),
+                spt_constraint: dep_detail
+                    .as_ref()
+                    .and_then(|d| d.versions.iter().find(|v| v.id == dep_ver.id))
+                    .and_then(|v| v.spt_version_constraint.clone()),
+                fika_compat: dep_ver.fika_compatibility.clone(),
+                source: "forge".to_string(),
+                dependencies: Vec::new(),
+            };
+            let existing = state.db.find_mod_by_forge_id(dep.id)?;
+            let res = run_install_with_progress(
+                &app,
+                &state.db,
+                &root,
+                &zip_path,
+                dep_meta,
+                overwrite_conflicts,
+                settings.keep_archive_backups,
+                existing,
+                &task_id,
+                &dep.name,
+                "dep",
+                current_item,
+                total_items,
+            )
+            .await?;
+            results.push(res);
         }
 
         let download_url = version
@@ -373,8 +529,42 @@ pub async fn install_forge_mod(
             .or_else(|| version.link.clone())
             .ok_or_else(|| AppError::coded("NO_DOWNLOAD_URL", "Version has no download link."))?;
 
+        let known_size = version
+            .builds
+            .iter()
+            .find_map(|b| b.content_length)
+            .or(version.content_length);
+
         let zip_path = dl_dir.join(format!("mod-{}-{}.zip", mod_id, version.id));
-        state.forge.download_archive(&download_url, &zip_path).await?;
+        let main_name = detail.summary.name.clone();
+        state
+            .forge
+            .download_archive_with_progress(
+                &download_url,
+                &zip_path,
+                known_size,
+                |bytes_done, bytes_total, speed_bps, eta_seconds| {
+                    emit_install_progress(
+                        &app,
+                        InstallProgressEvent {
+                            task_id: task_id.clone(),
+                            mod_name: main_name.clone(),
+                            item_kind: "mod".to_string(),
+                            phase: "downloading".to_string(),
+                            current_item: total_items,
+                            total_items,
+                            bytes_done,
+                            bytes_total,
+                            files_done: 0,
+                            files_total: 0,
+                            speed_bps,
+                            eta_seconds,
+                            message: None,
+                        },
+                    );
+                },
+            )
+            .await?;
 
         let dep_records: Vec<ModDependencyRecord> = raw_deps
             .iter()
@@ -403,21 +593,66 @@ pub async fn install_forge_mod(
             dependencies: dep_records,
         };
         let existing = state.db.find_mod_by_forge_id(mod_id)?;
-        let res = install_from_zip(
+        let res = run_install_with_progress(
+            &app,
             &state.db,
             &root,
             &zip_path,
-            &meta,
+            meta,
             overwrite_conflicts,
             settings.keep_archive_backups,
-            existing.as_deref(),
-        )?;
+            existing,
+            &task_id,
+            &detail.summary.name,
+            "mod",
+            total_items,
+            total_items,
+        )
+        .await?;
         results.push(res);
         Ok::<(), AppError>(())
     }
     .await;
 
     let _ = std::fs::remove_dir_all(&dl_dir);
+    match &install_op {
+        Ok(()) => emit_install_progress(
+            &app,
+            InstallProgressEvent {
+                task_id,
+                mod_name: detail.summary.name,
+                item_kind: "mod".to_string(),
+                phase: "done".to_string(),
+                current_item: total_items,
+                total_items,
+                bytes_done: 0,
+                bytes_total: None,
+                files_done: 0,
+                files_total: 0,
+                speed_bps: 0.0,
+                eta_seconds: Some(0.0),
+                message: None,
+            },
+        ),
+        Err(err) => emit_install_progress(
+            &app,
+            InstallProgressEvent {
+                task_id,
+                mod_name: detail.summary.name,
+                item_kind: "mod".to_string(),
+                phase: "error".to_string(),
+                current_item: total_items,
+                total_items,
+                bytes_done: 0,
+                bytes_total: None,
+                files_done: 0,
+                files_total: 0,
+                speed_bps: 0.0,
+                eta_seconds: None,
+                message: Some(err.to_string()),
+            },
+        ),
+    }
     install_op?;
     Ok(results)
 }
@@ -477,6 +712,7 @@ pub async fn inspect_local_archive(
 
 #[tauri::command]
 pub async fn install_local_archive(
+    app: AppHandle,
     state: State<'_, AppState>,
     zip_path: String,
     meta: InstallMetaInput,
@@ -487,14 +723,27 @@ pub async fn install_local_archive(
     let root = require_spt_root(&state.db)?;
     let mut results = Vec::new();
 
+    let mut ordered_deps = Vec::new();
+    if !dependencies_to_install.is_empty() {
+        let mut seen = HashSet::new();
+        flatten_deps(&dependencies_to_install, &mut ordered_deps, &mut seen);
+        ordered_deps.retain(|d| {
+            d.latest_compatible_version
+                .as_ref()
+                .and_then(|v| v.link.as_ref())
+                .is_some()
+        });
+    }
+    let total_items = ordered_deps.len() + 1;
+    let task_id = format!("local-{}", now_unix());
+    let main_name = meta.name.clone();
+
     let dl_dir = staging_dir(&root, &format!("local-deps-{}", now_unix()));
     let op = async {
-        if !dependencies_to_install.is_empty() {
+        if !ordered_deps.is_empty() {
             std::fs::create_dir_all(&dl_dir)?;
-            let mut ordered = Vec::new();
-            let mut seen = HashSet::new();
-            flatten_deps(&dependencies_to_install, &mut ordered, &mut seen);
-            for dep in ordered {
+            for (idx, dep) in ordered_deps.into_iter().enumerate() {
+                let current_item = idx + 1;
                 let Some(dep_ver) = dep.latest_compatible_version else {
                     continue;
                 };
@@ -502,7 +751,35 @@ pub async fn install_local_archive(
                     continue;
                 };
                 let dep_zip = dl_dir.join(format!("dep-{}-{}.zip", dep.id, dep_ver.id));
-                state.forge.download_archive(&dep_url, &dep_zip).await?;
+                let dep_name = dep.name.clone();
+                state
+                    .forge
+                    .download_archive_with_progress(
+                        &dep_url,
+                        &dep_zip,
+                        dep_ver.content_length,
+                        |bytes_done, bytes_total, speed_bps, eta_seconds| {
+                            emit_install_progress(
+                                &app,
+                                InstallProgressEvent {
+                                    task_id: task_id.clone(),
+                                    mod_name: dep_name.clone(),
+                                    item_kind: "dep".to_string(),
+                                    phase: "downloading".to_string(),
+                                    current_item,
+                                    total_items,
+                                    bytes_done,
+                                    bytes_total,
+                                    files_done: 0,
+                                    files_total: 0,
+                                    speed_bps,
+                                    eta_seconds,
+                                    message: None,
+                                },
+                            );
+                        },
+                    )
+                    .await?;
                 let dep_detail = state.forge.get_mod_detail(&state.db, dep.id, false).await.ok();
                 let dep_meta = InstallMetaInput {
                     item_kind: "mod".to_string(),
@@ -522,15 +799,22 @@ pub async fn install_local_archive(
                     dependencies: Vec::new(),
                 };
                 let existing = state.db.find_mod_by_forge_id(dep.id)?;
-                let res = install_from_zip(
+                let res = run_install_with_progress(
+                    &app,
                     &state.db,
                     &root,
                     &dep_zip,
-                    &dep_meta,
+                    dep_meta,
                     overwrite_conflicts,
                     settings.keep_archive_backups,
-                    existing.as_deref(),
-                )?;
+                    existing,
+                    &task_id,
+                    &dep.name,
+                    "dep",
+                    current_item,
+                    total_items,
+                )
+                .await?;
                 results.push(res);
             }
         }
@@ -539,21 +823,66 @@ pub async fn install_local_archive(
             Some(fid) => state.db.find_mod_by_forge_id(fid)?,
             None => None,
         };
-        let res = install_from_zip(
+        let res = run_install_with_progress(
+            &app,
             &state.db,
             &root,
             Path::new(&zip_path),
-            &meta,
+            meta,
             overwrite_conflicts,
             settings.keep_archive_backups,
-            existing.as_deref(),
-        )?;
+            existing,
+            &task_id,
+            &main_name,
+            "mod",
+            total_items,
+            total_items,
+        )
+        .await?;
         results.push(res);
         Ok::<(), AppError>(())
     }
     .await;
 
     let _ = std::fs::remove_dir_all(&dl_dir);
+    match &op {
+        Ok(()) => emit_install_progress(
+            &app,
+            InstallProgressEvent {
+                task_id,
+                mod_name: main_name,
+                item_kind: "mod".to_string(),
+                phase: "done".to_string(),
+                current_item: total_items,
+                total_items,
+                bytes_done: 0,
+                bytes_total: None,
+                files_done: 0,
+                files_total: 0,
+                speed_bps: 0.0,
+                eta_seconds: Some(0.0),
+                message: None,
+            },
+        ),
+        Err(err) => emit_install_progress(
+            &app,
+            InstallProgressEvent {
+                task_id,
+                mod_name: main_name,
+                item_kind: "mod".to_string(),
+                phase: "error".to_string(),
+                current_item: total_items,
+                total_items,
+                bytes_done: 0,
+                bytes_total: None,
+                files_done: 0,
+                files_total: 0,
+                speed_bps: 0.0,
+                eta_seconds: None,
+                message: Some(err.to_string()),
+            },
+        ),
+    }
     op?;
     Ok(results)
 }
@@ -1280,6 +1609,7 @@ pub async fn get_forge_addon_detail(
 
 #[tauri::command]
 pub async fn install_forge_addon(
+    app: AppHandle,
     state: State<'_, AppState>,
     addon_id: i64,
     version_id: Option<i64>,
@@ -1307,12 +1637,41 @@ pub async fn install_forge_addon(
         .clone()
         .ok_or_else(|| AppError::coded("NO_DOWNLOAD_URL", "Addon version has no download link."))?;
 
+    let task_id = format!("addon-{addon_id}-{}", now_unix());
+    let addon_name = detail.summary.name.clone();
     let dl_dir = staging_dir(&root, &format!("addon-{}-{}", addon_id, now_unix()));
     std::fs::create_dir_all(&dl_dir)?;
     let zip_path = dl_dir.join(format!("addon-{addon_id}-{}.zip", version.id));
 
     let res = async {
-        state.forge.download_archive(&download_url, &zip_path).await?;
+        state
+            .forge
+            .download_archive_with_progress(
+                &download_url,
+                &zip_path,
+                version.content_length,
+                |bytes_done, bytes_total, speed_bps, eta_seconds| {
+                    emit_install_progress(
+                        &app,
+                        InstallProgressEvent {
+                            task_id: task_id.clone(),
+                            mod_name: addon_name.clone(),
+                            item_kind: "addon".to_string(),
+                            phase: "downloading".to_string(),
+                            current_item: 1,
+                            total_items: 1,
+                            bytes_done,
+                            bytes_total,
+                            files_done: 0,
+                            files_total: 0,
+                            speed_bps,
+                            eta_seconds,
+                            message: None,
+                        },
+                    );
+                },
+            )
+            .await?;
         let meta = InstallMetaInput {
             item_kind: "addon".to_string(),
             forge_id: Some(detail.summary.id),
@@ -1345,19 +1704,64 @@ pub async fn install_forge_addon(
                 .unwrap_or_default(),
         };
         let existing = state.db.find_item_by_forge_id("addon", addon_id)?;
-        install_from_zip(
+        run_install_with_progress(
+            &app,
             &state.db,
             &root,
             &zip_path,
-            &meta,
+            meta,
             overwrite_conflicts,
             settings.keep_archive_backups,
-            existing.as_deref(),
+            existing,
+            &task_id,
+            &addon_name,
+            "addon",
+            1,
+            1,
         )
+        .await
     }
     .await;
 
     let _ = std::fs::remove_dir_all(&dl_dir);
+    match &res {
+        Ok(_) => emit_install_progress(
+            &app,
+            InstallProgressEvent {
+                task_id,
+                mod_name: addon_name,
+                item_kind: "addon".to_string(),
+                phase: "done".to_string(),
+                current_item: 1,
+                total_items: 1,
+                bytes_done: 0,
+                bytes_total: None,
+                files_done: 0,
+                files_total: 0,
+                speed_bps: 0.0,
+                eta_seconds: Some(0.0),
+                message: None,
+            },
+        ),
+        Err(err) => emit_install_progress(
+            &app,
+            InstallProgressEvent {
+                task_id,
+                mod_name: addon_name,
+                item_kind: "addon".to_string(),
+                phase: "error".to_string(),
+                current_item: 1,
+                total_items: 1,
+                bytes_done: 0,
+                bytes_total: None,
+                files_done: 0,
+                files_total: 0,
+                speed_bps: 0.0,
+                eta_seconds: None,
+                message: Some(err.to_string()),
+            },
+        ),
+    }
     res
 }
 
@@ -1416,4 +1820,16 @@ pub async fn download_and_install_app_update(
         app.exit(0);
     });
     Ok(())
+}
+
+#[tauri::command]
+pub async fn translate_texts(
+    state: State<'_, AppState>,
+    texts: Vec<String>,
+    target_lang: String,
+) -> AppResult<Vec<String>> {
+    state
+        .translator
+        .translate_batch(&state.db, &texts, &target_lang)
+        .await
 }

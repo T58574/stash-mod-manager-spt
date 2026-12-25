@@ -8,6 +8,7 @@ mod logs;
 mod models;
 mod modpack;
 mod spt;
+mod translator;
 mod updater;
 
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use url::Url;
 use crate::commands::AppState;
 use crate::db::Database;
 use crate::forge::ForgeClient;
+use crate::translator::Translator;
 
 fn build_error_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
     Response::builder()
@@ -30,7 +32,21 @@ fn build_error_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app
+                .get_webview_window("main")
+                .or_else(|| app.webview_windows().into_values().next())
+            {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .register_asynchronous_uri_scheme_protocol("forgeimg", |ctx, request, responder| {
@@ -104,10 +120,12 @@ pub fn run() {
             let img_cache_dir = data_dir.join("img_cache");
             let db = Arc::new(Database::open(&db_path).expect("failed to initialize database"));
             let forge = ForgeClient::new().expect("failed to initialize HTTP client");
+            let translator = Translator::new().expect("failed to initialize translator client");
 
             app.manage(AppState {
                 db,
                 forge,
+                translator,
                 img_cache_dir,
             });
             Ok(())
@@ -159,6 +177,7 @@ pub fn run() {
             commands::read_log_source,
             commands::check_app_update,
             commands::download_and_install_app_update,
+            commands::translate_texts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Stash Mod Manager");

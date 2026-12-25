@@ -10,6 +10,31 @@ export function formatBytes(bytes: number | null | undefined): string {
   return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(val >= 100 ? 0 : 1)} ${units[idx]}`;
 }
 
+export function formatSpeed(bytesPerSec: number | null | undefined, lang: string): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return "—";
+  const base = formatBytes(bytesPerSec);
+  return lang === "ru" ? `${base}/с` : `${base}/s`;
+}
+
+export function formatEta(seconds: number | null | undefined, lang: string): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
+    return "—";
+  }
+  const s = Math.max(0, Math.round(seconds));
+  if (s === 0) return lang === "ru" ? "готово" : "done";
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (lang === "ru") {
+    if (h > 0) return `~${h} ч ${m} мин`;
+    if (m > 0) return `~${m} мин ${rem} с`;
+    return `~${rem} с`;
+  }
+  if (h > 0) return `~${h}h ${m}m`;
+  if (m > 0) return `~${m}m ${rem}s`;
+  return `~${rem}s`;
+}
+
 export function formatNumber(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;

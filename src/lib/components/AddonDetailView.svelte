@@ -1,17 +1,19 @@
 <script lang="ts">
-  import { ArrowLeft, Download, ExternalLink, RefreshCw, Code2, Package, FileText } from "@lucide/svelte";
+  import { ArrowLeft, Download, ExternalLink, RefreshCw, Code2, Package, FileText, Languages } from "@lucide/svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api, type ForgeAddonDetail, type ForgeFileTree, type InstalledMod } from "../api/backend";
   import type { Dict } from "../i18n/en";
   import { translateError } from "../i18n";
   import { formatBytes, formatDate, formatNumber, isSafeHttpUrl, proxyForgeImg } from "../utils/format";
   import { renderSafeMarkdown } from "../utils/markdown";
+  import { translateHtmlPreservingMarkup, translateSingleText } from "../utils/translate";
   import HtmlDescription from "./HtmlDescription.svelte";
 
   let {
     dict,
     lang,
     addonId,
+    autoTranslate = true,
     installedAddon,
     installing,
     onBack,
@@ -22,6 +24,7 @@
     dict: Dict;
     lang: string;
     addonId: number;
+    autoTranslate?: boolean;
     installedAddon: InstalledMod | undefined;
     installing: boolean;
     onBack: () => void;
@@ -38,6 +41,29 @@
   let fileTree = $state<ForgeFileTree | null>(null);
   let loadingFiles = $state(false);
   let loadedId = $state(-1);
+
+  let showOriginal = $state(false);
+  let translating = $state(false);
+  let translatedTeaser = $state<string | null>(null);
+  let translatedDescHtml = $state<string | null>(null);
+  let translatedChangelogs = $state<Record<number, string>>({});
+  let translateSeq = 0;
+
+  const isRu = $derived(lang === "ru");
+  const wantTranslation = $derived(isRu && autoTranslate && !showOriginal);
+  const displayedTeaser = $derived(
+    !showOriginal && isRu && translatedTeaser ? translatedTeaser : detail?.summary.teaser ?? null
+  );
+  const displayedDescHtml = $derived(
+    !showOriginal && isRu && translatedDescHtml ? translatedDescHtml : detail?.descriptionHtml ?? ""
+  );
+  const displayedChangelogHtml = $derived.by(() => {
+    if (!selectedVersion?.description) return "";
+    if (!showOriginal && isRu && translatedChangelogs[selectedVersion.id]) {
+      return translatedChangelogs[selectedVersion.id];
+    }
+    return renderSafeMarkdown(selectedVersion.description);
+  });
 
   const selectedVersion = $derived(
     detail?.versions.find((v) => v.id === selectedVersionId) ?? detail?.versions[0] ?? null
@@ -63,6 +89,10 @@
       detail = res;
       selectedVersionId = res.versions[0]?.id ?? 0;
       fileTree = null;
+      translatedTeaser = null;
+      translatedDescHtml = null;
+      translatedChangelogs = {};
+      showOriginal = false;
     } catch (e) {
       errorMsg = translateError(lang, e);
     } finally {
@@ -75,6 +105,68 @@
       loadedId = addonId;
       activeTab = "overview";
       loadDetail(false);
+    }
+  });
+
+  async function runAddonTranslation(force = false) {
+    if (!detail || lang !== "ru") return;
+    if (!force && (translatedDescHtml !== null || translating)) return;
+    const seq = ++translateSeq;
+    const targetDetail = detail;
+    translating = true;
+    try {
+      const [teaserOut, descOut] = await Promise.all([
+        targetDetail.summary.teaser
+          ? translateSingleText(targetDetail.summary.teaser, "ru")
+          : Promise.resolve(""),
+        targetDetail.descriptionHtml
+          ? translateHtmlPreservingMarkup(targetDetail.descriptionHtml, "ru")
+          : Promise.resolve(""),
+      ]);
+      if (seq !== translateSeq) return;
+      translatedTeaser = teaserOut || targetDetail.summary.teaser;
+      translatedDescHtml = descOut || targetDetail.descriptionHtml;
+    } finally {
+      if (seq === translateSeq) translating = false;
+    }
+  }
+
+  async function toggleTranslation() {
+    if (!isRu) return;
+    if (!showOriginal && translatedDescHtml !== null) {
+      showOriginal = true;
+    } else {
+      showOriginal = false;
+      if (translatedDescHtml === null) {
+        await runAddonTranslation(true);
+      }
+    }
+  }
+
+  $effect(() => {
+    if (detail && wantTranslation && translatedDescHtml === null && !translating) {
+      runAddonTranslation(false);
+    }
+  });
+
+  $effect(() => {
+    const ver = selectedVersion;
+    if (
+      activeTab === "changelog" &&
+      ver &&
+      ver.description &&
+      isRu &&
+      !showOriginal &&
+      (autoTranslate || translatedDescHtml !== null) &&
+      !translatedChangelogs[ver.id]
+    ) {
+      const rawHtml = renderSafeMarkdown(ver.description);
+      const vid = ver.id;
+      translateHtmlPreservingMarkup(rawHtml, "ru").then((out) => {
+        if (detail && out) {
+          translatedChangelogs = { ...translatedChangelogs, [vid]: out };
+        }
+      });
     }
   });
 
@@ -101,10 +193,26 @@
       <span>{dict.detail.back}</span>
     </button>
     {#if detail}
-      <button class="btn btn-ghost btn-sm" onclick={() => loadDetail(true)}>
-        <RefreshCw size={14} />
-        <span>{dict.detail.refresh}</span>
-      </button>
+      <div style="display:flex;align-items:center;gap:8px;">
+        {#if isRu}
+          <button class="btn btn-ghost btn-sm" disabled={translating} onclick={toggleTranslation}>
+            <Languages size={14} />
+            <span>
+              {#if translating}
+                {dict.detail.translating}
+              {:else if !showOriginal && translatedDescHtml !== null}
+                {dict.detail.showOriginal}
+              {:else}
+                {dict.detail.showTranslated}
+              {/if}
+            </span>
+          </button>
+        {/if}
+        <button class="btn btn-ghost btn-sm" onclick={() => loadDetail(true)}>
+          <RefreshCw size={14} />
+          <span>{dict.detail.refresh}</span>
+        </button>
+      </div>
     {/if}
   </div>
 
@@ -153,8 +261,8 @@
               </span>
             </div>
 
-            {#if detail.summary.teaser}
-              <p class="teaser">{detail.summary.teaser}</p>
+            {#if displayedTeaser}
+              <p class="teaser">{displayedTeaser}</p>
             {/if}
 
             <div class="cta-row">
@@ -198,7 +306,8 @@
             <div class="tab-panel-body">
               {#if activeTab === "overview"}
                 <HtmlDescription
-                  html={detail.descriptionHtml}
+                  html={displayedDescHtml}
+                  resetKey={detail.summary.id}
                   emptyText={dict.detail.emptyDescription}
                   onImageClick={(src) => {
                     const i = gallery.indexOf(src);
@@ -232,7 +341,7 @@
                     {/if}
                   </div>
                   {#if selectedVersion.description}
-                    <div class="rich-doc">{@html renderSafeMarkdown(selectedVersion.description)}</div>
+                    <div class="rich-doc">{@html displayedChangelogHtml}</div>
                   {:else}
                     <p class="muted">{dict.detail.noChangelog}</p>
                   {/if}

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::archive::{
-    classify_path, extract_to_staging, is_protected_spt_core_file, sha256_file,
+    classify_path, extract_to_staging_with_progress, is_protected_spt_core_file, sha256_file,
 };
 use crate::db::{now_iso_utc, now_unix, Database};
 use crate::error::{AppError, AppResult};
@@ -368,7 +368,8 @@ fn sanitize_slug(input: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-pub fn install_from_zip(
+#[allow(clippy::too_many_arguments)]
+pub fn install_from_zip_with_progress(
     db: &Database,
     spt_root: &Path,
     zip_path: &Path,
@@ -376,6 +377,7 @@ pub fn install_from_zip(
     overwrite_conflicts: bool,
     keep_backup: bool,
     existing_mod_id: Option<&str>,
+    on_progress: &mut (dyn FnMut(&str, u64, u64, usize, usize) + Send),
 ) -> AppResult<InstallResult> {
     install_from_zip_inner(
         db,
@@ -386,6 +388,7 @@ pub fn install_from_zip(
         keep_backup,
         existing_mod_id,
         true,
+        Some(on_progress),
     )
 }
 
@@ -399,6 +402,7 @@ fn install_from_zip_inner(
     keep_backup: bool,
     existing_mod_id: Option<&str>,
     check_processes: bool,
+    mut on_progress: Option<&mut (dyn FnMut(&str, u64, u64, usize, usize) + Send)>,
 ) -> AppResult<InstallResult> {
     if check_processes {
         ensure_not_running()?;
@@ -433,7 +437,15 @@ fn install_from_zip_inner(
     let tx_tag = format!("{mod_id}-{}", now_unix());
     let stage = staging_dir(spt_root, &tx_tag);
     let rollback_dir = stage.join("__rollback__");
-    let (_, staged_files) = extract_to_staging(zip_path, &stage)?;
+    let (_, staged_files) = match on_progress.as_deref_mut() {
+        Some(cb) => {
+            let mut extract_cb = |done: u64, total: u64, f_done: usize, f_total: usize| {
+                cb("extracting", done, total, f_done, f_total);
+            };
+            extract_to_staging_with_progress(zip_path, &stage, Some(&mut extract_cb))?
+        }
+        None => extract_to_staging_with_progress(zip_path, &stage, None)?,
+    };
 
     if let Some(core_hit) = staged_files
         .iter()
@@ -467,8 +479,15 @@ fn install_from_zip_inner(
         disabled_mod_dir(spt_root, &mod_id)
     };
 
+    let total_stage_bytes: u64 = staged_files.iter().map(|f| f.size).sum();
+    let total_stage_files = staged_files.len();
+    let mut moved_bytes: u64 = 0;
+
     let mut install_res = (|| -> AppResult<()> {
-        for sf in &staged_files {
+        if let Some(cb) = on_progress.as_deref_mut() {
+            cb("installing", 0, total_stage_bytes, 0, total_stage_files);
+        }
+        for (idx, sf) in staged_files.iter().enumerate() {
             if sf.layer != "config" && sf.layer != "other" {
                 layers_set.insert(sf.layer.clone());
             }
@@ -491,6 +510,10 @@ fn install_from_zip_inner(
                         layer: sf.layer.clone(),
                         is_config: sf.is_config,
                     });
+                    moved_bytes = moved_bytes.saturating_add(sf.size);
+                    if let Some(cb) = on_progress.as_deref_mut() {
+                        cb("installing", moved_bytes, total_stage_bytes, idx + 1, total_stage_files);
+                    }
                     continue;
                 }
             }
@@ -516,6 +539,10 @@ fn install_from_zip_inner(
                 layer: sf.layer.clone(),
                 is_config: sf.is_config,
             });
+            moved_bytes = moved_bytes.saturating_add(sf.size);
+            if let Some(cb) = on_progress.as_deref_mut() {
+                cb("installing", moved_bytes, total_stage_bytes, idx + 1, total_stage_files);
+            }
         }
 
         // Remove obsolete unmodified files from the previous version when updating.
@@ -921,8 +948,8 @@ mod tests {
             ],
         );
 
-        let r1 = install_from_zip_inner(&db, spt.path(), &z1, &meta(3600, "Plates", "0.1.0"), false, false, None, false).unwrap();
-        let _r2 = install_from_zip_inner(&db, spt.path(), &z2, &meta(3135, "CommonLib", "1.0.1"), false, false, None, false).unwrap();
+        let r1 = install_from_zip_inner(&db, spt.path(), &z1, &meta(3600, "Plates", "0.1.0"), false, false, None, false, None).unwrap();
+        let _r2 = install_from_zip_inner(&db, spt.path(), &z2, &meta(3135, "CommonLib", "1.0.1"), false, false, None, false, None).unwrap();
 
         // Disable Plates: sibling common.dll inside BepInEx/plugins/Realism must remain untouched!
         let off = toggle_mod_inner(&db, spt.path(), &r1.mod_record.id, false, false).unwrap();
@@ -952,7 +979,7 @@ mod tests {
                 ("SPT_Runtime/user/mods/mymod/settings.json", b"{\"hp\":100}"),
             ],
         );
-        let r1 = install_from_zip_inner(&db, spt.path(), &z_v1, &meta(100, "MyMod", "1.0.0"), false, false, None, false).unwrap();
+        let r1 = install_from_zip_inner(&db, spt.path(), &z_v1, &meta(100, "MyMod", "1.0.0"), false, false, None, false, None).unwrap();
 
         // User edits settings.json.
         fs::write(spt.path().join("SPT_Runtime/user/mods/mymod/settings.json"), b"{\"hp\":250}").unwrap();
@@ -974,6 +1001,7 @@ mod tests {
             false,
             Some(&r1.mod_record.id),
             false,
+            None,
         )
         .unwrap();
 
@@ -992,7 +1020,7 @@ mod tests {
 
         let z_lib = spt.path().join("lib.zip");
         build_zip(&z_lib, &[("BepInEx/patchers/lib.dll", b"lib")]);
-        let r_lib = install_from_zip_inner(&db, spt.path(), &z_lib, &meta(3135, "CommonLib", "1.0.1"), false, false, None, false).unwrap();
+        let r_lib = install_from_zip_inner(&db, spt.path(), &z_lib, &meta(3135, "CommonLib", "1.0.1"), false, false, None, false, None).unwrap();
 
         let mut m = meta(3600, "Plates", "0.1.0");
         m.dependencies.push(ModDependencyRecord {
@@ -1002,7 +1030,7 @@ mod tests {
         });
         let z_plates = spt.path().join("plates.zip");
         build_zip(&z_plates, &[("BepInEx/plugins/plates.dll", b"p")]);
-        install_from_zip_inner(&db, spt.path(), &z_plates, &m, false, false, None, false).unwrap();
+        install_from_zip_inner(&db, spt.path(), &z_plates, &m, false, false, None, false, None).unwrap();
 
         let res = toggle_mod_inner(&db, spt.path(), &r_lib.mod_record.id, false, false).unwrap();
         assert_eq!(res.dependents, vec!["Plates".to_string()]);
@@ -1034,6 +1062,7 @@ mod tests {
             false,
             None,
             false,
+            None,
         )
         .unwrap();
         fs::write(spt.path().join("BepInEx/plugins/Shared/extra.dll"), b"extra").unwrap();

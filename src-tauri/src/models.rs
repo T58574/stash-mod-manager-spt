@@ -9,8 +9,14 @@ pub struct AppSettings {
     pub fika_only: bool,
     pub keep_archive_backups: bool,
     pub onboarding_done: bool,
+    #[serde(default = "default_true")]
+    pub auto_translate: bool,
     #[serde(default)]
     pub active_profile_id: Option<i64>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -22,9 +28,28 @@ impl Default for AppSettings {
             fika_only: false,
             keep_archive_backups: false,
             onboarding_done: false,
+            auto_translate: true,
             active_profile_id: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallProgressEvent {
+    pub task_id: String,
+    pub mod_name: String,
+    pub item_kind: String,
+    pub phase: String,
+    pub current_item: usize,
+    pub total_items: usize,
+    pub bytes_done: u64,
+    pub bytes_total: Option<u64>,
+    pub files_done: usize,
+    pub files_total: usize,
+    pub speed_bps: f64,
+    pub eta_seconds: Option<f64>,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

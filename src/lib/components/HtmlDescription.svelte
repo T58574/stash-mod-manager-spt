@@ -10,19 +10,25 @@
   let {
     html,
     emptyText,
+    resetKey = "",
     onImageClick,
   }: {
     html: string;
     emptyText: string;
+    resetKey?: string | number;
     onImageClick: (src: string) => void;
   } = $props();
 
   let activeTabs = $state<Record<number, number>>({});
+  let lastResetKey = $state<string | number>("");
 
   $effect(() => {
-    // Reset selected tabset indices when switching to a different mod/addon description.
-    html;
-    activeTabs = {};
+    // Reset selected tabset indices only when switching to a different mod/addon (not on translation updates).
+    const key = resetKey === "" ? html : resetKey;
+    if (key !== lastResetKey) {
+      lastResetKey = key;
+      activeTabs = {};
+    }
   });
 
   function normalizeDocument(doc: Document) {

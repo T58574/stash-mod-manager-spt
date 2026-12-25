@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ammonia::Builder as AmmoniaBuilder;
 use reqwest::Client;
@@ -19,9 +19,8 @@ use crate::models::{
 };
 
 const BASE_URL: &str = "https://sp-mod.com/api/v0";
-const USER_AGENT: &str = "stash-mod-manager/0.4.5 (+https://github.com/T58574/stash-mod-manager-spt)";
+const USER_AGENT: &str = "stash-mod-manager/0.5.0 (+https://github.com/T58574/stash-mod-manager-spt)";
 const FORGE_REFERER: &str = "https://sp-mod.com/";
-const MAX_DOWNLOAD_BYTES: u64 = 2_684_354_560; // 2.5 GiB for large map/asset addons
 const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 
 const TTL_STATIC_SECS: u64 = 6 * 3600;
@@ -31,6 +30,7 @@ const TTL_DETAIL_SECS: u64 = 15 * 60;
 #[derive(Clone)]
 pub struct ForgeClient {
     http: Client,
+    download_http: Client,
 }
 
 impl ForgeClient {
@@ -40,7 +40,13 @@ impl ForgeClient {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .build()?;
-        Ok(Self { http })
+        // Dedicated client without a total request timeout so multi-GB downloads never abort mid-transfer.
+        let download_http = Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(60))
+            .build()?;
+        Ok(Self { http, download_http })
     }
 
     async fn get_json_cached(
@@ -683,7 +689,16 @@ impl ForgeClient {
         }))
     }
 
-    pub async fn download_archive(&self, url: &str, dest_path: &Path) -> AppResult<u64> {
+    pub async fn download_archive_with_progress<F>(
+        &self,
+        url: &str,
+        dest_path: &Path,
+        known_size: Option<u64>,
+        mut on_progress: F,
+    ) -> AppResult<u64>
+    where
+        F: FnMut(u64, Option<u64>, f64, Option<f64>) + Send,
+    {
         if !url.starts_with("https://") {
             return Err(AppError::coded(
                 "UNSAFE_URL",
@@ -691,12 +706,7 @@ impl ForgeClient {
             ));
         }
 
-        let mut resp = self
-            .http
-            .get(url)
-            .timeout(Duration::from_secs(300))
-            .send()
-            .await?;
+        let mut resp = self.download_http.get(url).send().await?;
 
         if !resp.status().is_success() {
             return Err(AppError::coded(
@@ -724,6 +734,11 @@ impl ForgeClient {
             }
         }
 
+        let bytes_total = resp
+            .content_length()
+            .filter(|&n| n > 0)
+            .or_else(|| known_size.filter(|&n| n > 0));
+
         if let Some(parent) = dest_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
@@ -731,22 +746,45 @@ impl ForgeClient {
         let mut out = tokio::fs::File::create(&part_path).await?;
         let mut total: u64 = 0;
 
+        let start = Instant::now();
+        let mut last_emit = start;
+        let mut last_bytes: u64 = 0;
+        let mut ema_speed: f64 = 0.0;
+
+        on_progress(0, bytes_total, 0.0, None);
+
         while let Some(chunk) = resp.chunk().await? {
             total = total.saturating_add(chunk.len() as u64);
-            if total > MAX_DOWNLOAD_BYTES {
-                drop(out);
-                let _ = tokio::fs::remove_file(&part_path).await;
-                return Err(AppError::coded(
-                    "DOWNLOAD_TOO_LARGE",
-                    "Downloaded archive exceeded the 1 GB safety limit.",
-                ));
-            }
             out.write_all(&chunk).await?;
+
+            let now = Instant::now();
+            let dt = now.duration_since(last_emit).as_secs_f64();
+            if dt >= 0.12 {
+                let instant_speed = total.saturating_sub(last_bytes) as f64 / dt;
+                ema_speed = if ema_speed <= 0.0 {
+                    instant_speed
+                } else {
+                    ema_speed * 0.65 + instant_speed * 0.35
+                };
+                let eta = bytes_total
+                    .filter(|&t| t > total && ema_speed > 1.0)
+                    .map(|t| (t - total) as f64 / ema_speed);
+                on_progress(total, bytes_total, ema_speed, eta);
+                last_emit = now;
+                last_bytes = total;
+            }
         }
         out.flush().await?;
         drop(out);
 
         tokio::fs::rename(&part_path, dest_path).await?;
+        let elapsed = start.elapsed().as_secs_f64().max(0.001);
+        let final_speed = if ema_speed > 0.0 {
+            ema_speed
+        } else {
+            total as f64 / elapsed
+        };
+        on_progress(total, Some(bytes_total.unwrap_or(total)), final_speed, Some(0.0));
         Ok(total)
     }
 
