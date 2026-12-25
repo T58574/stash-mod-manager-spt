@@ -228,24 +228,103 @@ async function launchBrowser(opts) {
   );
 }
 
+function isForgeAuthUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.hostname !== "sp-mod.com") return true; // OAuth / external login provider (Discord, GitHub, etc.)
+    const p = u.pathname.toLowerCase();
+    return (
+      p.startsWith("/login") ||
+      p.startsWith("/register") ||
+      p.startsWith("/forgot-password") ||
+      p.startsWith("/reset-password") ||
+      p.startsWith("/two-factor") ||
+      p.startsWith("/email/verify") ||
+      p.startsWith("/auth/") ||
+      p.startsWith("/oauth") ||
+      p.includes("/callback")
+    );
+  } catch {
+    return true;
+  }
+}
+
+async function isLoggedInOnPage(page) {
+  const hasLoginBtn = await page
+    .locator('nav a[href*="/login"], a[href="https://sp-mod.com/login"]')
+    .count()
+    .catch(() => 0);
+  if (hasLoginBtn > 0) return false;
+
+  const hasAuthMarkers = await page
+    .locator(
+      'input[name="version"], button[aria-label="Notifications"], a[href*="/version/create"], form[action*="/logout"]'
+    )
+    .count()
+    .catch(() => 0);
+  return hasAuthMarkers > 0;
+}
+
 async function ensureLoggedIn(page, createUrl) {
   await page.goto(createUrl, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(1500);
 
-  if (!page.url().includes("/login")) {
+  if (!isForgeAuthUrl(page.url()) && (await isLoggedInOnPage(page))) {
     return;
   }
 
   console.log("\nNot logged in to Forge yet.");
-  console.log("Please log in inside the opened browser window. Waiting up to 5 minutes...\n");
+  console.log("Please finish logging in inside the opened browser window (OAuth / 2FA supported).");
+  console.log("Waiting up to 5 minutes...\n");
 
   const deadline = Date.now() + 5 * 60_000;
+  let lastWaitLog = "";
+
   while (Date.now() < deadline) {
+    if (page.isClosed()) {
+      throw new Error("Browser window was closed before login completed.");
+    }
     await sleep(1500);
-    if (!page.url().includes("/login")) {
+
+    const curUrl = page.url();
+    if (isForgeAuthUrl(curUrl)) {
+      let host = curUrl;
+      try {
+        host = new URL(curUrl).hostname + new URL(curUrl).pathname;
+      } catch {}
+      if (host !== lastWaitLog) {
+        lastWaitLog = host;
+        console.log(`Waiting for login flow (${host})...`);
+      }
+      continue;
+    }
+
+    // Back on Forge (non-auth page): give redirects/Livewire a moment to settle.
+    await page.waitForTimeout(1200);
+    if (isForgeAuthUrl(page.url())) continue;
+
+    // If Forge already redirected us to the create form after login, we're ready.
+    const onCreateForm = (await page.locator('input[name="version"]').count().catch(() => 0)) > 0;
+    if (onCreateForm) return;
+
+    if (!(await isLoggedInOnPage(page))) {
+      // Wait for user to click Log in and finish auth if they landed on the home page logged out.
+      continue;
+    }
+
+    try {
       await page.goto(createUrl, { waitUntil: "domcontentloaded" });
       await page.waitForTimeout(1200);
-      if (!page.url().includes("/login")) return;
+      if ((await page.locator('input[name="version"]').count().catch(() => 0)) > 0) {
+        return;
+      }
+    } catch (err) {
+      const msg = String(err?.message ?? err);
+      if (msg.includes("ERR_ABORTED") || msg.includes("interrupted by another navigation")) {
+        // User or site triggered another redirect; keep waiting instead of crashing.
+        continue;
+      }
+      throw err;
     }
   }
   throw new Error("Timed out waiting for Forge login.");
