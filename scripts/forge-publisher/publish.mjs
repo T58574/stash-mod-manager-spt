@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
 const DEFAULT_REPO = "T58574/stash-mod-manager-spt";
@@ -129,17 +130,72 @@ function parseSha256Sums(text, filename) {
   return null;
 }
 
+function parseAllSha256Sums(text) {
+  const entries = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.trim().match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+    if (m) {
+      entries.push({ hash: m[1].toLowerCase(), name: m[2].trim() });
+    }
+  }
+  return entries;
+}
+
+function readLocalChangelogSection(version) {
+  try {
+    const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+    const changelogPath = path.resolve(scriptDir, "..", "..", "CHANGELOG.md");
+    const text = fs.readFileSync(changelogPath, "utf8");
+    const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`## \\[${escaped}\\][^\\n]*\\r?\\n([\\s\\S]*?)(?=\\r?\\n## \\[|$)`);
+    const m = text.match(re);
+    return m ? m[1].trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDirectFallback(opts) {
+  if (!opts.version) return null;
+  const version = opts.version.replace(/^v/, "").trim();
+  const tag = `v${version}`;
+  const baseDownload = `https://github.com/${opts.repo}/releases/download/${tag}`;
+  const sumsText = await fetchText(`${baseDownload}/SHA256SUMS.txt`);
+  const entries = parseAllSha256Sums(sumsText);
+  const exeEntry = entries.find((e) => e.name.toLowerCase().endsWith("-setup.exe"));
+  const zipEntry = entries.find((e) => e.name.toLowerCase().endsWith(".zip"));
+  if (!exeEntry || !zipEntry) {
+    throw new Error(`SHA256SUMS.txt for ${tag} is missing .exe or .zip entries.`);
+  }
+  const vtUrl = `https://www.virustotal.com/gui/file/${exeEntry.hash}`;
+  const notes = readLocalChangelogSection(version) || `Release ${tag}`;
+  const description = `${notes}\n\n### Verification\n- SHA-256 (\`${exeEntry.name}\`): \`${exeEntry.hash}\`\n- VirusTotal: [View report](${vtUrl})`;
+  return {
+    version,
+    tag,
+    releaseUrl: `https://github.com/${opts.repo}/releases/tag/${tag}`,
+    zipUrl: `${baseDownload}/${zipEntry.name}`,
+    zipName: zipEntry.name,
+    exeName: exeEntry.name,
+    exeSha256: exeEntry.hash,
+    vtUrl,
+    description,
+  };
+}
+
 async function resolveReleaseData(opts) {
   const endpoint = opts.version
     ? `https://api.github.com/repos/${opts.repo}/releases/tags/v${opts.version}`
     : `https://api.github.com/repos/${opts.repo}/releases/latest`;
+  const ghToken = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  const ghHeaders = ghToken ? { Authorization: `Bearer ${ghToken}` } : {};
 
   const deadline = Date.now() + (opts.waitForRelease ? 15 * 60_000 : 0);
   let release = null;
 
   while (true) {
     try {
-      const candidate = await fetchJson(endpoint);
+      const candidate = await fetchJson(endpoint, ghHeaders);
       const assets = candidate.assets ?? [];
       const hasZip = assets.some((a) => a.name.toLowerCase().endsWith(".zip"));
       const hasExe = assets.some((a) => a.name.toLowerCase().endsWith("-setup.exe"));
@@ -155,6 +211,11 @@ async function resolveReleaseData(opts) {
       }
       console.log(`Waiting for CI assets on ${candidate.tag_name}...`);
     } catch (err) {
+      if (opts.version && (err.status === 403 || err.status === 429)) {
+        console.warn(`GitHub API rate-limited (${err.message}); falling back to direct release assets + CHANGELOG.md...`);
+        const direct = await resolveDirectFallback(opts);
+        if (direct) return direct;
+      }
       if (Date.now() >= deadline) throw err;
       console.log(`Waiting for GitHub release (${err.message})...`);
     }
