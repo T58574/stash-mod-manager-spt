@@ -393,7 +393,7 @@ async function ensureLoggedIn(page, createUrl) {
   throw new Error("Timed out waiting for Forge login.");
 }
 
-async function fillAndVerifyForm(page, rel, opts) {
+async function fillAndVerifyForm(page, rel, opts, primaryConstraint) {
   const versionInput = page.locator('input[name="version"]');
   await versionInput.waitFor({ state: "visible", timeout: 15_000 });
 
@@ -415,9 +415,9 @@ async function fillAndVerifyForm(page, rel, opts) {
   await linkInput.fill(rel.zipUrl);
   await linkInput.blur();
 
-  // 4. SPT version constraint
+  // 4. SPT version constraint (single build range; extra || ranges are added as separate builds)
   const sptInput = page.locator('input[name="sptVersionConstraint"]');
-  await sptInput.fill(opts.sptConstraint);
+  await sptInput.fill(primaryConstraint);
   await sptInput.dispatchEvent("input");
   await page.waitForTimeout(700);
   await sptInput.blur();
@@ -486,11 +486,44 @@ async function fillAndVerifyForm(page, rel, opts) {
     actual.version !== rel.version ||
     actual.descriptionLen === 0 ||
     actual.link !== rel.zipUrl ||
-    actual.spt !== opts.sptConstraint ||
+    actual.spt !== primaryConstraint ||
     actual.vtUrl !== rel.vtUrl
   ) {
     throw new Error("One or more form fields did not hold the expected value. Aborting submit.");
   }
+}
+
+async function addExtraBuild(page, rel, opts, constraint) {
+  const versionsUrl = `https://sp-mod.com/mod/${opts.modId}/${opts.modSlug}#versions`;
+  await page.goto(versionsUrl, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(2000);
+
+  await page.locator("button", { hasText: /^\s*Add Build\s*$/ }).first().click();
+  const modal = page.locator("dialog[open], [role='dialog']:visible").first();
+  await modal.waitFor({ state: "visible", timeout: 10_000 });
+
+  const linkInput = modal.locator('input[name="link"]');
+  await linkInput.fill(rel.zipUrl);
+  await linkInput.blur();
+
+  const sptInput = modal.locator('input[name="sptVersionConstraint"]');
+  await sptInput.fill(constraint);
+  await sptInput.dispatchEvent("input");
+  await page.waitForTimeout(800);
+  await sptInput.blur();
+
+  const vtUrl = modal.locator('input[name="virusTotalLinks.0.url"]');
+  await vtUrl.fill(rel.vtUrl);
+  await vtUrl.blur();
+
+  const vtLabel = modal.locator('input[name="virusTotalLinks.0.label"]');
+  await vtLabel.fill(rel.exeName);
+  await vtLabel.blur();
+
+  await page.waitForTimeout(1500);
+  await modal.locator('button[type="submit"]').click();
+  await page.waitForTimeout(4000);
+  console.log(`Added extra build for SPT constraint "${constraint}".`);
 }
 
 async function askConfirm(question) {
@@ -531,6 +564,13 @@ async function main() {
     );
   }
 
+  const sptConstraints = opts.sptConstraint
+    .split("||")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const primaryConstraint = sptConstraints[0] ?? opts.sptConstraint;
+  const extraConstraints = sptConstraints.slice(1);
+
   const createUrl = `https://sp-mod.com/mod/${opts.modId}/version/create`;
   const ctx = await launchBrowser(opts);
   let keepOpen = opts.keepOpen;
@@ -538,7 +578,7 @@ async function main() {
   try {
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     await ensureLoggedIn(page, createUrl);
-    await fillAndVerifyForm(page, rel, opts);
+    await fillAndVerifyForm(page, rel, opts, primaryConstraint);
 
     if (opts.dryRun) {
       console.log("\nDry run complete. Form is filled and left open for inspection.");
@@ -578,8 +618,12 @@ async function main() {
 
     console.log(`\nSuccess! Redirected to: ${page.url()}`);
 
+    for (const extra of extraConstraints) {
+      await addExtraBuild(page, rel, opts, extra);
+    }
+
     // Poll Forge read API briefly to confirm the version appears publicly.
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 3; i++) {
       const after = await getPublishedForgeVersions(opts.modId).catch(() => []);
       if (after.includes(rel.version)) {
         console.log(`Confirmed via Forge API: v${rel.version} is live on mod #${opts.modId}.`);
