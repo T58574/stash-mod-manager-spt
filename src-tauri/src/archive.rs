@@ -102,7 +102,7 @@ fn is_root_companion_file(parts: &[&str]) -> bool {
     lower.ends_with(".exe") || lower.ends_with(".exe.config")
 }
 
-/// Normalize archive entries to SPT 4.x relative paths (`BepInEx/...` or `SPT_Runtime/...`).
+/// Normalize archive entries to SPT 4.x / 5.x relative paths (`BepInEx/...` or `SPT_Runtime/...`).
 /// Returns `(normalized_entries, wrapper_stripped)`.
 fn normalize_entries(raw_entries: &[(String, u64)]) -> AppResult<(Vec<ArchiveFileEntry>, Option<String>)> {
     let filtered: Vec<&(String, u64)> = raw_entries
@@ -230,6 +230,12 @@ pub fn is_protected_spt_core_file(rel_path: &str) -> bool {
         "escapefromtarkov.exe"
             | "escapefromtarkov_be.exe"
             | "unityplayer.dll"
+            | "unitycrashhandler64.exe"
+            | "gameassembly.dll"
+            | "baselib.dll"
+            | "version.dll"
+            | "dstorage.dll"
+            | "dstoragecore.dll"
             | "winhttp.dll"
             | "doorstop_config.ini"
             | ".doorstop_version"
@@ -238,8 +244,13 @@ pub fn is_protected_spt_core_file(rel_path: &str) -> bool {
             | "spt_runtime/spt.launcher.exe"
             | "spt_runtime/spt.server.dll"
             | "bepinex/patchers/spt-prepatch.dll"
+            | "bepinex/patchers/sptushonka-prepatch.dll"
     ) || lower.starts_with("bepinex/core/")
         || lower.starts_with("bepinex/plugins/spt/")
+        || lower.starts_with("bepinex/plugins/sptushonka/")
+        || lower.starts_with("bepinex/interop/")
+        || lower.starts_with("bepinex/unity-libs/")
+        || lower.starts_with("dotnet/")
         || (lower.starts_with("spt_runtime/sptarkov.") && lower.ends_with(".dll"))
 }
 
@@ -731,6 +742,13 @@ mod tests {
         assert!(is_protected_spt_core_file("BepInEx/core/BepInEx.dll"));
         assert!(is_protected_spt_core_file("BepInEx/plugins/spt/spt-core.dll"));
         assert!(is_protected_spt_core_file("BepInEx/patchers/spt-prepatch.dll"));
+        // SPT 5.0 (Unity 6 / IL2CPP / sptushonka) core files
+        assert!(is_protected_spt_core_file("BepInEx/plugins/sptushonka/sptushonka-core.dll"));
+        assert!(is_protected_spt_core_file("BepInEx/patchers/sptushonka-prepatch.dll"));
+        assert!(is_protected_spt_core_file("BepInEx/interop/Assembly-CSharp.dll"));
+        assert!(is_protected_spt_core_file("BepInEx/unity-libs/UnityEngine.dll"));
+        assert!(is_protected_spt_core_file("GameAssembly.dll"));
+        assert!(is_protected_spt_core_file("dotnet/coreclr.dll"));
         assert!(is_protected_spt_core_file("SPT_Runtime/SPT.Server.exe"));
         assert!(is_protected_spt_core_file("SPT_Runtime/SPTarkov.Server.Core.dll"));
         assert!(!is_protected_spt_core_file("BepInEx/plugins/Realism/spt-plates-overhaul.dll"));

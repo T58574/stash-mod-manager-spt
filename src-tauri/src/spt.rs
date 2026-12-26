@@ -5,11 +5,14 @@ use pelite::FileMap;
 use sysinfo::{ProcessesToUpdate, System};
 
 use crate::error::{AppError, AppResult};
-use crate::models::{RunningProcesses, SptInspection};
+use crate::models::{ForgeModBuild, ForgeModVersion, RunningProcesses, SptInspection};
 
 const CANDIDATE_SUBPATHS: &[&str] = &[
     "SPT",
+    "SPT5",
+    "SPT 5",
     "Games\\SPT",
+    "Games\\SPT5",
     "Games\\SPT-AKI",
     "SPT-AKI",
 ];
@@ -132,6 +135,8 @@ fn format_version(major: u16, minor: u16, patch: u16, build: u16) -> String {
 }
 
 /// Evaluate whether a Forge/SPT SemVer constraint matches an installed SPT version.
+/// Supports `||` OR-ranges (e.g. `~4.1.0 || ~5.0.0`, `4.1.* || 5.0.*`), space-separated
+/// AND-comparators (`>=4.0.0 <4.1.0`), and `x`/`X`/`*` wildcards.
 /// Returns `"compatible"`, `"incompatible"`, or `"unknown"`.
 pub fn check_spt_compat(constraint: Option<&str>, spt_version: Option<&str>) -> &'static str {
     let (Some(raw_c), Some(raw_v)) = (constraint, spt_version) else {
@@ -145,16 +150,128 @@ pub fn check_spt_compat(constraint: Option<&str>, spt_version: Option<&str>) -> 
     let Ok(version) = parse_lenient_semver(v_str) else {
         return "unknown";
     };
-    // Support space-separated ranges like ">=4.0.0 <4.1.0" as well as comma-separated and x/X wildcards.
-    let normalized = normalize_semver_req(c);
-    let Ok(req) = semver::VersionReq::parse(&normalized) else {
-        return "unknown";
-    };
-    if req.matches(&version) {
-        "compatible"
-    } else {
-        "incompatible"
+
+    let mut any_parsed = false;
+    for branch in c.split("||") {
+        let branch_trimmed = branch.trim();
+        if branch_trimmed.is_empty() {
+            continue;
+        }
+        let normalized = normalize_semver_req(branch_trimmed);
+        if let Ok(req) = semver::VersionReq::parse(&normalized) {
+            any_parsed = true;
+            if req.matches(&version) {
+                return "compatible";
+            }
+        }
     }
+
+    if any_parsed {
+        "incompatible"
+    } else {
+        "unknown"
+    }
+}
+
+/// Evaluate compatibility of a Forge mod version (including its per-SPT builds) against an installed SPT version.
+pub fn check_version_spt_compat(
+    version: &ForgeModVersion,
+    spt_version: Option<&str>,
+) -> &'static str {
+    let ver_res = check_spt_compat(version.spt_version_constraint.as_deref(), spt_version);
+    if ver_res == "compatible" {
+        return "compatible";
+    }
+    if !version.builds.is_empty() {
+        let mut any_incompat = false;
+        for b in &version.builds {
+            match check_spt_compat(b.spt_version_constraint.as_deref(), spt_version) {
+                "compatible" => return "compatible",
+                "incompatible" => any_incompat = true,
+                _ => {}
+            }
+        }
+        if ver_res == "unknown" && any_incompat {
+            return "incompatible";
+        }
+    }
+    ver_res
+}
+
+/// Select the best downloadable build inside a multi-build Forge version for the active SPT version.
+/// Crucial for dual-target versions like `~4.1.0 || ~5.0.0` where each SPT major has its own build archive.
+pub fn select_build_for_spt<'a>(
+    version: &'a ForgeModVersion,
+    spt_version: Option<&str>,
+) -> Option<&'a ForgeModBuild> {
+    let spt_opt = spt_version.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(spt) = spt_opt {
+        if let Some(b) = version.builds.iter().find(|b| {
+            b.link.is_some()
+                && check_spt_compat(b.spt_version_constraint.as_deref(), Some(spt)) == "compatible"
+        }) {
+            return Some(b);
+        }
+        if let Some(b) = version.builds.iter().find(|b| {
+            b.link.is_some()
+                && check_spt_compat(b.spt_version_constraint.as_deref(), Some(spt)) == "unknown"
+        }) {
+            return Some(b);
+        }
+    }
+    version.builds.iter().find(|b| b.link.is_some())
+}
+
+/// Pick the newest version compatible with `spt_version`, falling back to the latest published version.
+pub fn select_version_for_spt<'a>(
+    versions: &'a [ForgeModVersion],
+    spt_version: Option<&str>,
+) -> Option<&'a ForgeModVersion> {
+    let spt_opt = spt_version.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(spt) = spt_opt {
+        if let Some(v) = versions
+            .iter()
+            .find(|v| check_version_spt_compat(v, Some(spt)) == "compatible")
+        {
+            return Some(v);
+        }
+    }
+    versions.first()
+}
+
+/// Check whether a version's constraint matches a catalog filter string (e.g. `"5.0.0"`, `"5.0.x"`, `"5.x"`, `"4.1.x"`).
+pub fn matches_spt_filter(version: &ForgeModVersion, filter: &str) -> bool {
+    let clean = filter
+        .trim()
+        .trim_start_matches(['~', '^', 'v', 'V'])
+        .replace('X', "x")
+        .replace('*', "x");
+    if clean.is_empty() || clean == "all" {
+        return true;
+    }
+
+    if clean.contains('x') {
+        let parts: Vec<&str> = clean.split('.').take_while(|p| *p != "x").collect();
+        let probes: Vec<String> = match parts.len() {
+            1 => vec![
+                format!("{}.0.0", parts[0]),
+                format!("{}.0.999", parts[0]),
+                format!("{}.1.0", parts[0]),
+                format!("{}.1.999", parts[0]),
+                format!("{}.99.999", parts[0]),
+            ],
+            2 => vec![
+                format!("{}.{}.0", parts[0], parts[1]),
+                format!("{}.{}.999", parts[0], parts[1]),
+            ],
+            _ => return true,
+        };
+        return probes
+            .iter()
+            .any(|p| check_version_spt_compat(version, Some(p)) == "compatible");
+    }
+
+    check_version_spt_compat(version, Some(&clean)) == "compatible"
 }
 
 fn parse_lenient_semver(v: &str) -> Result<semver::Version, semver::Error> {
@@ -172,32 +289,44 @@ fn parse_lenient_semver(v: &str) -> Result<semver::Version, semver::Error> {
 }
 
 fn normalize_semver_req(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .replace('X', "x")
-        .replace('*', "x");
+    let trimmed = raw.trim().replace('X', "x").replace('*', "x");
     // Convert whitespace-separated comparator pairs (e.g. ">=4.0.0 <4.1.0") to comma-separated for semver crate.
-    let tokens: Vec<&str> = trimmed.split([',', ' ']).filter(|s| !s.is_empty()).collect();
+    let tokens: Vec<&str> = trimmed
+        .split([',', ' '])
+        .filter(|s| !s.is_empty())
+        .collect();
     let mut joined = Vec::new();
     for tok in tokens {
         let t = tok.trim_start_matches('v').trim_start_matches('V');
         if t.contains('x') {
-            // "~4.1.x" -> "~4.1", "4.1.x" -> "4.1"
-            let base = t
-                .trim_start_matches('~')
-                .trim_start_matches('^')
+            let prefix = if t.starts_with('~') {
+                Some('~')
+            } else if t.starts_with('^') {
+                Some('^')
+            } else {
+                None
+            };
+            let base_parts: Vec<&str> = t
+                .trim_start_matches(['~', '^'])
                 .split('.')
                 .take_while(|p| *p != "x")
-                .collect::<Vec<_>>()
-                .join(".");
-            if !base.is_empty() {
-                joined.push(if t.starts_with('~') {
-                    format!("~{base}")
-                } else if t.starts_with('^') {
-                    format!("^{base}")
-                } else {
-                    base
-                });
+                .collect();
+            if !base_parts.is_empty() {
+                let base = base_parts.join(".");
+                let formatted = match prefix {
+                    Some(p) => format!("{p}{base}"),
+                    None if base_parts.len() == 2 => format!("~{base}"),
+                    None => base,
+                };
+                joined.push(formatted);
+                continue;
+            }
+        }
+        // Bare two-part version like "5.0" means "~5.0" (5.0.x), not ">=5.0.0 <6.0.0".
+        if !t.starts_with(['~', '^', '>', '<', '=']) {
+            let parts: Vec<&str> = t.split('.').collect();
+            if parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+                joined.push(format!("~{t}"));
                 continue;
             }
         }
@@ -328,11 +457,71 @@ mod tests {
     #[test]
     fn evaluates_spt_semver_ranges_strictly() {
         assert_eq!(check_spt_compat(Some("4.1.x"), Some("4.1.7")), "compatible");
+        assert_eq!(check_spt_compat(Some("4.1.x"), Some("4.2.0")), "incompatible");
         assert_eq!(check_spt_compat(Some("~4.1.0"), Some("4.1.7")), "compatible");
         assert_eq!(check_spt_compat(Some(">=4.0.0 <4.1.0"), Some("4.1.6")), "incompatible");
         assert_eq!(check_spt_compat(Some(">=4.0.0 <4.1.0"), Some("4.0.13")), "compatible");
         assert_eq!(check_spt_compat(Some("~4.0.0"), Some("4.1.7")), "incompatible");
         assert_eq!(check_spt_compat(Some("4.1.6"), Some("4.1.6")), "compatible");
         assert_eq!(check_spt_compat(None, Some("4.1.7")), "unknown");
+
+        // SPT 5.0.0 and OR-constraints from real Forge listings
+        assert_eq!(check_spt_compat(Some("~5.0.0"), Some("5.0.0")), "compatible");
+        assert_eq!(check_spt_compat(Some(" ~5.0.0"), Some("5.0.0")), "compatible");
+        assert_eq!(check_spt_compat(Some("~5.0.0"), Some("4.1.7")), "incompatible");
+        assert_eq!(check_spt_compat(Some("5.0"), Some("5.0.0")), "compatible");
+        assert_eq!(check_spt_compat(Some("5.0"), Some("5.1.0")), "incompatible");
+        assert_eq!(check_spt_compat(Some("~4.1.0 || ~5.0.0"), Some("5.0.0")), "compatible");
+        assert_eq!(check_spt_compat(Some("~4.1.0 || ~5.0.0"), Some("4.1.7")), "compatible");
+        assert_eq!(check_spt_compat(Some("~4.1.0 || ~5.0.0"), Some("4.0.14")), "incompatible");
+        assert_eq!(check_spt_compat(Some("4.1.* || 5.0.*"), Some("5.0.0")), "compatible");
+        assert_eq!(check_spt_compat(Some("5.0.X || 4.1.X"), Some("5.0.2")), "compatible");
+        assert_eq!(check_spt_compat(Some("5.0.X || 4.1.X"), Some("5.1.0")), "incompatible");
+    }
+
+    #[test]
+    fn selects_matching_build_for_dual_target_mod() {
+        let ver = ForgeModVersion {
+            id: 18168,
+            version: "2.0.0".to_string(),
+            description: None,
+            link: Some("https://sp-mod.com/mod/download/592/amandss-graphics/2.0.0".to_string()),
+            content_length: None,
+            spt_version_constraint: Some("~4.1.0 || ~5.0.0".to_string()),
+            downloads: 100,
+            fika_compatibility: Some("compatible".to_string()),
+            published_at: None,
+            spt_compat: "unknown".to_string(),
+            builds: vec![
+                ForgeModBuild {
+                    id: 33418,
+                    link: Some("https://sp-mod.com/mod/download/592/amandss-graphics/2.0.0/33418".to_string()),
+                    content_length: Some(38540),
+                    spt_version_constraint: Some("~4.1.0".to_string()),
+                    verification_status: Some("passed".to_string()),
+                },
+                ForgeModBuild {
+                    id: 33419,
+                    link: Some("https://sp-mod.com/mod/download/592/amandss-graphics/2.0.0/33419".to_string()),
+                    content_length: Some(38814),
+                    spt_version_constraint: Some("~5.0.0".to_string()),
+                    verification_status: Some("passed".to_string()),
+                },
+            ],
+        };
+
+        let b5 = select_build_for_spt(&ver, Some("5.0.0")).unwrap();
+        assert_eq!(b5.id, 33419);
+        assert_eq!(b5.content_length, Some(38814));
+
+        let b4 = select_build_for_spt(&ver, Some("4.1.7")).unwrap();
+        assert_eq!(b4.id, 33418);
+        assert_eq!(b4.content_length, Some(38540));
+
+        assert!(matches_spt_filter(&ver, "5.0.0"));
+        assert!(matches_spt_filter(&ver, "5.0.x"));
+        assert!(matches_spt_filter(&ver, "5.x"));
+        assert!(matches_spt_filter(&ver, "4.1.x"));
+        assert!(!matches_spt_filter(&ver, "4.0.x"));
     }
 }

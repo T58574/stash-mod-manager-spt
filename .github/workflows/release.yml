@@ -176,7 +176,7 @@ jobs:
           ### Forge Version Card ($ver)
           - **Version Number**: ``$ver``
           - **Download Link (.zip for Forge)**: $dl
-          - **SPT Version Constraint**: ``~4.1.0``
+          - **SPT Version Constraint**: ``~4.1.0 || ~5.0.0``
           - **VirusTotal Link (installer .exe)**: $vt
           - **Installer SHA-256**: ``$env:INSTALLER_SHA256``
           - **Zip SHA-256**: ``$env:INSTALLER_ZIP_SHA256``

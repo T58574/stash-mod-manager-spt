@@ -878,7 +878,7 @@ fn cleanup_orphaned_mod_dirs(
             if let Some(rest) = lower.strip_prefix(root) {
                 if let Some(slash) = rest.find('/') {
                     let top_lower = &rest[..slash];
-                    if top_lower.is_empty() || top_lower == "spt" {
+                    if top_lower.is_empty() || top_lower == "spt" || top_lower == "sptushonka" {
                         continue;
                     }
                     let orig_top = &norm[root.len()..root.len() + slash];
@@ -1111,11 +1111,14 @@ mod tests {
         let spt = tempdir().unwrap();
         let db = Database::open_in_memory().unwrap();
 
-        // Protected SPT core files (must never be surfaced).
+        // Protected SPT 4.x and 5.x core files (must never be surfaced).
         fs::create_dir_all(spt.path().join("BepInEx/plugins/spt")).unwrap();
         fs::write(spt.path().join("BepInEx/plugins/spt/spt-core.dll"), b"core").unwrap();
+        fs::create_dir_all(spt.path().join("BepInEx/plugins/sptushonka")).unwrap();
+        fs::write(spt.path().join("BepInEx/plugins/sptushonka/sptushonka-core.dll"), b"core5").unwrap();
         fs::create_dir_all(spt.path().join("BepInEx/patchers")).unwrap();
         fs::write(spt.path().join("BepInEx/patchers/spt-prepatch.dll"), b"pre").unwrap();
+        fs::write(spt.path().join("BepInEx/patchers/sptushonka-prepatch.dll"), b"pre5").unwrap();
 
         // Already-managed mod sharing a folder with an untracked sibling.
         let z_managed = spt.path().join("managed.zip");

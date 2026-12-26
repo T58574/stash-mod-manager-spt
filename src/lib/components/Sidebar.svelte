@@ -66,7 +66,7 @@
     </svg>
     <div class="brand-text">
       <span class="brand-name">Stash Mod Manager</span>
-      <span class="brand-sub tabular">{sptVersion ? `SPT ${sptVersion}` : "SPT 4.x"}</span>
+      <span class="brand-sub tabular">{sptVersion ? `SPT ${sptVersion}` : "SPT 4.x / 5.x"}</span>
     </div>
   </div>
 
@@ -179,7 +179,7 @@
           v{appUpdateVersion}
         </button>
       {:else}
-        <span class="ver tabular">v0.5.1</span>
+        <span class="ver tabular">v0.6.0</span>
       {/if}
     </div>
   </div>

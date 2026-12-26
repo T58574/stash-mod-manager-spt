@@ -125,7 +125,9 @@
     try {
       const res = await api.getForgeModDetail(modId, forceRefresh);
       detail = res;
-      selectedVersionId = res.versions[0]?.id ?? 0;
+      const preferred =
+        res.versions.find((v) => v.sptCompat === "compatible") ?? res.versions[0];
+      selectedVersionId = preferred?.id ?? 0;
       deps = null;
       fileTree = null;
       modAddons = null;
@@ -384,6 +386,12 @@
                   <Download size={15} />
                   <span>{actionLabel}</span>
                 </button>
+
+                {#if selectedVersion?.sptCompat === "compatible"}
+                  <span class="tag tag-live">{dict.detail.compatOk}</span>
+                {:else if selectedVersion?.sptCompat === "incompatible"}
+                  <span class="tag tag-fault">{dict.detail.compatBad}</span>
+                {/if}
               {/if}
             </div>
           </div>

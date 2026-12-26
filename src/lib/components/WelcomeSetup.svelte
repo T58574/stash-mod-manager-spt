@@ -140,12 +140,14 @@
                   {:else if item.detectedVersion}
                     SPT {item.detectedVersion}
                   {:else}
-                    SPT 4.x
+                    SPT 4.x / 5.x
                   {/if}
                 </span>
               </div>
               {#if item.isValidSpt4}
-                <span class="tag tag-live">4.x</span>
+                <span class="tag tag-live">
+                  {item.detectedVersion ? `${item.detectedVersion.split(".")[0]}.x` : "4.x / 5.x"}
+                </span>
               {:else}
                 <span class="tag tag-warn">3.x</span>
               {/if}

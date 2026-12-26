@@ -317,6 +317,8 @@ pub struct ForgeModVersion {
     pub fika_compatibility: Option<String>,
     pub published_at: Option<String>,
     pub builds: Vec<ForgeModBuild>,
+    #[serde(default = "default_unknown")]
+    pub spt_compat: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -19,7 +19,7 @@ Double-click `scripts/publish-forge.cmd` (or run from PowerShell):
 .\scripts\publish-forge.cmd --dry-run
 
 # Specific version or SPT range
-.\scripts\publish-forge.cmd --version 0.5.0 --spt "~4.1.0" --fika "Compatible"
+.\scripts\publish-forge.cmd --version 0.6.0 --spt "~4.1.0 || ~5.0.0" --fika "Compatible"
 ```
 
 ## How It Works

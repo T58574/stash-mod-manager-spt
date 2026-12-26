@@ -3,6 +3,25 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-26
+
+### Added
+- **Full SPT 5.x (Unity 6 / IL2CPP) support**: added detection, filtering, and core file protection for SPT 5.0.0 alongside SPT 4.x (`SPT_Runtime` layout), including auto-detection of `SPT5` / `SPT 5` folders and dynamic `5.x` / `4.x` version badges during setup.
+- **SPT branch & version filter groups in Discover**: grouped the catalog SPT filter into **Installed SPT**, **SPT branches** (`5.0.x`, `5.x`, `4.1.x`, `4.x`, etc.), and **Specific versions**, with automatic filter refresh when switching SPT folders or changing the version override in **Settings**.
+- **Smart compatibility badges & default version selection**: **Mod Details** now auto-selects the newest version compatible with your active SPT installation and displays live compatibility badges; incompatible cards in **Discover** highlight their SPT constraint tag.
+
+### Changed
+- **Multi-build Forge download selection**: dual-target mod releases (such as `~4.1.0 || ~5.0.0` with separate SPT 4 and SPT 5 archives under one version) now automatically select the build matching your installed SPT version for downloads, size estimates, and AI pack / modlist imports instead of always picking the first build.
+- **Filter-aware catalog cards**: **Discover** now selects each mod card's displayed version and quick-install target from the versions matching the active SPT filter rather than always taking the latest global release.
+- **SPT 5.x Forge metadata & publisher defaults**: updated README, Forge listing copy, release workflow summary, and `scripts/forge-publisher` default constraint to `~4.1.0 || ~5.0.0`.
+- **Updated User-Agent headers**: bumped Forge API, translator, and updater headers to `stash-mod-manager/0.6.0`.
+
+### Fixed
+- **SPT 5.0 core files (`sptushonka` / IL2CPP) could be surfaced or modified**: protected `BepInEx/patchers/sptushonka-prepatch.dll`, `BepInEx/plugins/sptushonka/`, `BepInEx/interop/`, `BepInEx/unity-libs/`, `dotnet/`, and Unity 6 / IL2CPP binaries (`GameAssembly.dll`, `baselib.dll`, `version.dll`, `dstorage*.dll`) from mod overwrites, **Scan folder**, and orphan directory cleanup.
+- **Compound `||` SemVer constraints evaluated as unknown**: added full `||` OR-range and strict wildcard (`5.0.*`, `5.0.X`, `5.0`) support in SPT compatibility checks so multi-version Forge mods (e.g. `~4.1.0 || ~5.0.0`) resolve accurately across library badges, installs, and pack imports.
+- **Orphaned mod folders left behind on uninstall**: removing a mod with **Also delete user-edited files and configs** now cleans up leftover mod folders containing only runtime-generated files (presets, configs) when no sibling `.dll` files remain.
+- **Stale compatibility state after switching SPT folder**: changing the SPT path or version override in **Settings** now immediately refreshes installed mod compatibility checks and clears cached update results.
+
 ## [0.5.1] - 2026-12-25
 
 ### Added

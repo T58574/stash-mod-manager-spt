@@ -19,7 +19,7 @@ import { chromium } from "playwright-core";
 const DEFAULT_REPO = "T58574/stash-mod-manager-spt";
 const DEFAULT_MOD_ID = "3624";
 const DEFAULT_MOD_SLUG = "stash-mod-manager";
-const DEFAULT_SPT_CONSTRAINT = "~4.1.0";
+const DEFAULT_SPT_CONSTRAINT = "~4.1.0 || ~5.0.0";
 const DEFAULT_FIKA = "Compatible";
 
 function parseArgs(argv) {

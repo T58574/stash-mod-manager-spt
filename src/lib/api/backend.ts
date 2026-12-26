@@ -161,6 +161,7 @@ export interface ForgeModVersion {
   fikaCompatibility: string | null;
   publishedAt: string | null;
   builds: ForgeModBuild[];
+  sptCompat?: string;
 }
 
 export interface ForgeModSummary {

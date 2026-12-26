@@ -7,10 +7,10 @@ Use this copy when submitting **Stash Mod Manager** as a **Mod** on [The Forge](
 - **Slug**: `stash-mod-manager`
 - **Type**: Mod (`Yes, continue as a mod`)
 - **Teaser** (short summary):
-  `Lightweight open-source mod manager for SPT 4.x with Forge catalog browsing, manifest-tracked installs, instant toggles, profiles, logs, and auto-updates.`
+  `Lightweight open-source mod manager for SPT 4.x / 5.x with Forge catalog browsing, manifest-tracked installs, instant toggles, builds, logs, and auto-updates.`
 - **Source Code Link**: `https://github.com/T58574/stash-mod-manager-spt`
 - **License**: MIT
-- **SPT Version**: `4.1.x` (4.x `SPT_Runtime` layout)
+- **SPT Version**: `~4.1.0 || ~5.0.0` (4.x / 5.x `SPT_Runtime` layout)
 - **Cover Image**: `docs/assets/forge-cover.png` (1280x720)
 - **Download Link**: `https://github.com/T58574/stash-mod-manager-spt/releases/latest` (point each Forge version entry to `Stash-Mod-Manager_<ver>_x64-setup.exe` from the matching GitHub Release)
 
@@ -19,7 +19,7 @@ Use this copy when submitting **Stash Mod Manager** as a **Mod** on [The Forge](
 ```markdown
 ![Stash Mod Manager](https://raw.githubusercontent.com/T58574/stash-mod-manager-spt/main/docs/assets/forge-cover.png)
 
-A fast, clean desktop mod manager for **Single Player Tushonka (SPT 4.x)** built with **Rust, Tauri v2, and Svelte 5**.
+A fast, clean desktop mod manager for **Single Player Tushonka (SPT 4.x / 5.x)** built with **Rust, Tauri v2, and Svelte 5**.
 
 Everything is tracked per file with SHA-256 hashes in a local SQLite database so installing, toggling, updating, or removing a mod never damages shared folders like `BepInEx/plugins/Realism/`.
 
@@ -44,8 +44,8 @@ Everything is tracked per file with SHA-256 hashes in a local SQLite database so
 4. Verify the installer hash against `SHA256SUMS.txt` and check the VirusTotal link attached to every GitHub Release.
 
 ## Current Limitations
-- Supports `.zip` archives (`.7z` and `.rar` support is planned).
-- Targets SPT 4.x (`SPT_Runtime` layout); legacy SPT 3.x is not supported.
+- Supports `.zip` and `.7z` archives (`.rar` is not supported).
+- Targets SPT 4.x and 5.x (`SPT_Runtime` layout); legacy SPT 3.x is not supported.
 - Windows 10/11 only for now.
 
 ## Privacy & Security

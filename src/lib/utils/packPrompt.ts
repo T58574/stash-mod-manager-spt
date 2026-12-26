@@ -7,7 +7,7 @@ export function buildAiPackPrompt(opts: {
   installedMods: InstalledMod[];
   lang: "en" | "ru";
 }): string {
-  const sptVer = opts.sptVersion?.trim() || "4.1.x";
+  const sptVer = opts.sptVersion?.trim() || "5.0.x";
   const fikaStr = opts.fikaOnly ? "true" : "false";
   const wishes = opts.wishes.trim();
   const installedList = opts.installedMods

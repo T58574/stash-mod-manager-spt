@@ -1,6 +1,6 @@
 # Stash Mod Manager
 
-Fast, lightweight desktop mod manager for Single Player Tushonka (SPT 4.x), powered by the public [Forge API](https://sp-mod.com/developers).
+Fast, lightweight desktop mod manager for Single Player Tushonka (SPT 4.x / 5.x), powered by the public [Forge API](https://sp-mod.com/developers).
 
 Built with Rust, Tauri v2, and Svelte 5 for low memory footprint, safe manifest-tracked installs, and a clean interface without clutter.
 
@@ -29,13 +29,13 @@ See [docs/FORGE_LISTING.md](docs/FORGE_LISTING.md) for the ready-to-publish Forg
 
 ## Limitations
 
-- Archives are currently `.zip` only (`.7z` and `.rar` are planned).
+- Supports `.zip` and `.7z` archives (`.rar` is not supported).
 - Releases are tracked in [CHANGELOG.md](CHANGELOG.md). See [CONTRIBUTING.md](CONTRIBUTING.md) for release and tagging rules.
 
 ## Requirements
 
 - Windows 10/11 (WebView2 runtime is preinstalled on Windows 11)
-- SPT 4.x (`SPT_Runtime` layout)
+- SPT 4.x or 5.x (`SPT_Runtime` layout)
 
 ## Development
 

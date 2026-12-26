@@ -14,6 +14,7 @@
     categoryId: number;
     fikaOnly: boolean;
     lastDefaultFikaOnly: boolean;
+    lastAutoMinorVer: string | null;
     sort: string;
     perPage: number;
     page: number;
@@ -38,6 +39,7 @@
     categoryId: 0,
     fikaOnly: false,
     lastDefaultFikaOnly: false,
+    lastAutoMinorVer: null,
     sort: "-downloads",
     perPage: 25,
     page: 1,
@@ -189,6 +191,28 @@
 
   const minorVer = $derived(minorBranch(sptVersion));
 
+  const sptBranchOptions = $derived.by(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (val: string | null) => {
+      if (!val || val === minorVer || seen.has(val)) return;
+      seen.add(val);
+      out.push(val);
+    };
+    add("5.0.x");
+    add("5.x");
+    for (const v of sptVersions) {
+      const m = minorBranch(v.version);
+      if (m) add(m);
+      const major = v.version.split(".")[0];
+      if (major && /^\d+$/.test(major) && Number(major) >= 4) {
+        add(`${major}.x`);
+      }
+      if (out.length >= 6) break;
+    }
+    return out;
+  });
+
   const sortedCategories = $derived.by(() => {
     const locale = lang === "ru" ? "ru" : "en";
     return [...categories]
@@ -328,6 +352,7 @@
     if (!saved.booted) {
       saved.booted = true;
       saved.lastDefaultFikaOnly = defaultFikaOnly;
+      saved.lastAutoMinorVer = minorVer;
       fikaOnly = defaultFikaOnly;
       selectedSpt = minorVer ?? "all";
       saved.fikaOnly = fikaOnly;
@@ -340,6 +365,14 @@
         sptVersions = vers;
         persistState();
       });
+      loadPage(1);
+      return;
+    }
+
+    if (minorVer !== saved.lastAutoMinorVer) {
+      saved.lastAutoMinorVer = minorVer;
+      selectedSpt = minorVer ?? "all";
+      saved.selectedSpt = selectedSpt;
       loadPage(1);
       return;
     }
@@ -531,17 +564,32 @@
       {#if catalogTab === "mods"}
         <select class="field" bind:value={selectedSpt} onchange={() => loadPage(1)}>
           <option value="all">{dict.discover.sptAll}</option>
-          {#if minorVer}
-            <option value={minorVer}>{dict.discover.sptMinor} {minorVer}</option>
+          {#if minorVer || sptVersion}
+            <optgroup label={dict.discover.sptCurrentGroup}>
+              {#if minorVer}
+                <option value={minorVer}>{dict.discover.sptMinor} {minorVer}</option>
+              {/if}
+              {#if sptVersion}
+                <option value={sptVersion}>{dict.discover.sptExact} {sptVersion}</option>
+              {/if}
+            </optgroup>
           {/if}
-          {#if sptVersion}
-            <option value={sptVersion}>{dict.discover.sptExact} {sptVersion}</option>
+          {#if sptBranchOptions.length > 0}
+            <optgroup label={dict.discover.sptBranchesGroup}>
+              {#each sptBranchOptions as branch (branch)}
+                <option value={branch}>{dict.discover.sptMinor} {branch}</option>
+              {/each}
+            </optgroup>
           {/if}
-          {#each sptVersions.slice(0, 12) as v (v.id)}
-            {#if v.version !== sptVersion}
-              <option value={v.version}>{v.version}</option>
-            {/if}
-          {/each}
+          {#if sptVersions.length > 0}
+            <optgroup label={dict.discover.sptVersionsGroup}>
+              {#each sptVersions.slice(0, 15) as v (v.id)}
+                {#if v.version !== sptVersion}
+                  <option value={v.version}>{v.version}</option>
+                {/if}
+              {/each}
+            </optgroup>
+          {/if}
         </select>
 
         <select class="field" bind:value={categoryId} onchange={() => loadPage(1)}>
@@ -742,7 +790,12 @@
                     <span class="tag tag-info">{dict.discover.fikaTag}</span>
                   {/if}
                   {#if mod.latestVersion?.sptVersionConstraint}
-                    <span class="tag tabular">{mod.latestVersion.sptVersionConstraint}</span>
+                    <span
+                      class="tag tabular"
+                      class:tag-fault={mod.latestVersion.sptCompat === "incompatible"}
+                    >
+                      {mod.latestVersion.sptVersionConstraint}
+                    </span>
                   {/if}
                 </div>
               </div>

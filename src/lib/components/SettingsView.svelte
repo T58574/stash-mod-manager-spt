@@ -189,7 +189,7 @@
             id="ver-override"
             class="field override-input tabular"
             type="text"
-            placeholder={inspection?.detectedVersion ?? "4.1.7"}
+            placeholder={inspection?.detectedVersion ?? "5.0.0"}
             bind:value={versionOverride}
           />
           <button class="btn btn-secondary" onclick={saveOverride}>OK</button>

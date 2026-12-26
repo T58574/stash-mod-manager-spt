@@ -213,10 +213,16 @@
   });
 
   async function saveSettings(next: AppSettings) {
+    const prevRoot = settings?.sptRoot ?? null;
+    const prevOverride = settings?.sptVersionOverride ?? null;
     const saved = await api.saveSettings(next);
     settings = saved;
     if (saved.sptRoot) {
       inspection = await api.inspectSptPath(saved.sptRoot);
+    }
+    if (saved.sptRoot !== prevRoot || saved.sptVersionOverride !== prevOverride) {
+      updatesData = null;
+      await refreshLibrary();
     }
   }
 

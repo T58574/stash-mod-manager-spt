@@ -26,8 +26,8 @@ use crate::models::{
 };
 use crate::modpack::parse_import_payload;
 use crate::spt::{
-    check_running_processes, check_spt_compat, detect_spt_roots, inspect_spt_root,
-    launch_spt_launcher, launch_spt_server,
+    check_running_processes, check_version_spt_compat, detect_spt_roots, inspect_spt_root,
+    launch_spt_launcher, launch_spt_server, select_build_for_spt, select_version_for_spt,
 };
 use crate::translator::Translator;
 
@@ -305,7 +305,15 @@ pub async fn search_forge_mods(
     state: State<'_, AppState>,
     params: ForgeSearchParams,
 ) -> AppResult<ForgeSearchResponse> {
-    state.forge.search_mods(&state.db, &params).await
+    let mut res = state.forge.search_mods(&state.db, &params).await?;
+    let spt_root = state.db.load_settings().ok().and_then(|s| s.spt_root);
+    let spt_version = resolve_effective_spt_version(&state.db, spt_root.as_deref().map(Path::new));
+    for item in &mut res.items {
+        if let Some(ver) = item.latest_version.as_mut() {
+            ver.spt_compat = check_version_spt_compat(ver, spt_version.as_deref()).to_string();
+        }
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -314,10 +322,24 @@ pub async fn get_forge_mod_detail(
     mod_id: i64,
     force_refresh: Option<bool>,
 ) -> AppResult<ForgeModDetail> {
-    state
+    let mut detail = state
         .forge
         .get_mod_detail(&state.db, mod_id, force_refresh.unwrap_or(false))
-        .await
+        .await?;
+    let spt_root = state.db.load_settings().ok().and_then(|s| s.spt_root);
+    let spt_version = resolve_effective_spt_version(&state.db, spt_root.as_deref().map(Path::new));
+    for v in &mut detail.versions {
+        v.spt_compat = check_version_spt_compat(v, spt_version.as_deref()).to_string();
+        if let Some(build_len) =
+            select_build_for_spt(v, spt_version.as_deref()).and_then(|b| b.content_length)
+        {
+            v.content_length = Some(build_len);
+        }
+    }
+    if let Some(latest) = detail.summary.latest_version.as_mut() {
+        latest.spt_compat = check_version_spt_compat(latest, spt_version.as_deref()).to_string();
+    }
+    Ok(detail)
 }
 
 #[tauri::command]
@@ -328,18 +350,23 @@ pub async fn get_forge_install_plan(
 ) -> AppResult<ForgeInstallPlan> {
     let root = require_spt_root(&state.db)?;
     let detail = state.forge.get_mod_detail(&state.db, mod_id, false).await?;
-    let version = match version_id {
+    let spt_version = resolve_effective_spt_version(&state.db, Some(&root)).unwrap_or_default();
+    let spt_opt = (!spt_version.is_empty()).then_some(spt_version.as_str());
+    let mut version = match version_id {
         Some(vid) => detail
             .versions
             .iter()
             .find(|v| v.id == vid)
             .cloned()
-            .or_else(|| detail.versions.first().cloned()),
-        None => detail.versions.first().cloned(),
+            .or_else(|| select_version_for_spt(&detail.versions, spt_opt).cloned()),
+        None => select_version_for_spt(&detail.versions, spt_opt).cloned(),
     }
     .ok_or_else(|| AppError::coded("NO_VERSION", "No downloadable version was found for this mod."))?;
 
-    let spt_version = resolve_effective_spt_version(&state.db, Some(&root)).unwrap_or_default();
+    if let Some(build_len) = select_build_for_spt(&version, spt_opt).and_then(|b| b.content_length) {
+        version.content_length = Some(build_len);
+    }
+
     let dependencies = if !spt_version.is_empty() {
         let ident = detail
             .summary
@@ -367,15 +394,8 @@ pub async fn get_forge_install_plan(
         None => Vec::new(),
     };
 
-    let spt_compat = crate::spt::check_spt_compat(
-        version.spt_version_constraint.as_deref(),
-        if spt_version.is_empty() {
-            None
-        } else {
-            Some(spt_version.as_str())
-        },
-    )
-    .to_string();
+    let spt_compat = check_version_spt_compat(&version, spt_opt).to_string();
+    version.spt_compat = spt_compat.clone();
 
     Ok(ForgeInstallPlan {
         mod_detail: detail.summary,
@@ -401,6 +421,7 @@ pub async fn install_forge_mod(
     let settings = state.db.load_settings()?;
     let root = require_spt_root(&state.db)?;
     let spt_version = resolve_effective_spt_version(&state.db, Some(&root)).unwrap_or_default();
+    let spt_opt = (!spt_version.is_empty()).then_some(spt_version.as_str());
 
     let detail = state.forge.get_mod_detail(&state.db, mod_id, false).await?;
     let version = match version_id {
@@ -409,8 +430,8 @@ pub async fn install_forge_mod(
             .iter()
             .find(|v| v.id == vid)
             .cloned()
-            .or_else(|| detail.versions.first().cloned()),
-        None => detail.versions.first().cloned(),
+            .or_else(|| select_version_for_spt(&detail.versions, spt_opt).cloned()),
+        None => select_version_for_spt(&detail.versions, spt_opt).cloned(),
     }
     .ok_or_else(|| AppError::coded("NO_VERSION", "No downloadable version was found for this mod."))?;
 
@@ -522,17 +543,14 @@ pub async fn install_forge_mod(
             results.push(res);
         }
 
-        let download_url = version
-            .builds
-            .iter()
-            .find_map(|b| b.link.clone())
+        let selected_build = select_build_for_spt(&version, spt_opt);
+        let download_url = selected_build
+            .and_then(|b| b.link.clone())
             .or_else(|| version.link.clone())
             .ok_or_else(|| AppError::coded("NO_DOWNLOAD_URL", "Version has no download link."))?;
 
-        let known_size = version
-            .builds
-            .iter()
-            .find_map(|b| b.content_length)
+        let known_size = selected_build
+            .and_then(|b| b.content_length)
             .or(version.content_length);
 
         let zip_path = dl_dir.join(format!("mod-{}-{}.zip", mod_id, version.id));
@@ -689,13 +707,11 @@ pub async fn inspect_local_archive(
     };
     let conflicts = detect_conflicts(&state.db, &root, &rel_paths, existing_mod_id.as_deref())?;
 
-    let spt_compat = crate::spt::check_spt_compat(
-        matched_version
-            .as_ref()
-            .and_then(|v| v.spt_version_constraint.as_deref()),
-        spt_version.as_deref(),
-    )
-    .to_string();
+    let spt_compat = matched_version
+        .as_ref()
+        .map(|v| check_version_spt_compat(v, spt_version.as_deref()))
+        .unwrap_or("unknown")
+        .to_string();
 
     Ok(LocalMatchResult {
         archive,
@@ -1418,10 +1434,8 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                         raw.version_id.and_then(|vid| {
                             detail.versions.iter().find(|v| {
                                 v.id == vid
-                                    && check_spt_compat(
-                                        v.spt_version_constraint.as_deref(),
-                                        current_spt.as_deref(),
-                                    ) == "compatible"
+                                    && check_version_spt_compat(v, current_spt.as_deref())
+                                        == "compatible"
                             })
                         })
                     } else {
@@ -1429,10 +1443,7 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                     };
                     pinned.or_else(|| {
                         detail.versions.iter().find(|v| {
-                            check_spt_compat(
-                                v.spt_version_constraint.as_deref(),
-                                current_spt.as_deref(),
-                            ) == "compatible"
+                            check_version_spt_compat(v, current_spt.as_deref()) == "compatible"
                         })
                     })
                 } else {
@@ -1440,12 +1451,12 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                 };
 
                 if let Some(v) = compat_ver {
-                    let compat = check_spt_compat(
-                        v.spt_version_constraint.as_deref(),
-                        current_spt.as_deref(),
-                    );
+                    let compat = check_version_spt_compat(v, current_spt.as_deref());
+                    let build_size = select_build_for_spt(v, current_spt.as_deref())
+                        .and_then(|b| b.content_length)
+                        .or(v.content_length);
                     total_download_bytes =
-                        total_download_bytes.saturating_add(v.content_length.unwrap_or(0));
+                        total_download_bytes.saturating_add(build_size.unwrap_or(0));
 
                     if let Some(sv) = current_spt.as_deref() {
                         if let Ok(raw_deps) = state
@@ -1478,7 +1489,7 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                         reason: raw.reason,
                         fika_compat: v.fika_compatibility.clone(),
                         spt_compat: Some(compat.to_string()),
-                        content_length: v.content_length,
+                        content_length: build_size,
                         error: None,
                     });
                 } else {

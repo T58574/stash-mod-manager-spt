@@ -19,7 +19,7 @@ use crate::models::{
 };
 
 const BASE_URL: &str = "https://sp-mod.com/api/v0";
-const USER_AGENT: &str = "stash-mod-manager/0.5.1 (+https://github.com/T58574/stash-mod-manager-spt)";
+const USER_AGENT: &str = "stash-mod-manager/0.6.0 (+https://github.com/T58574/stash-mod-manager-spt)";
 const FORGE_REFERER: &str = "https://sp-mod.com/";
 const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 
@@ -177,12 +177,12 @@ impl ForgeClient {
         if let Some(q) = params.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             qs.push(("query", q.to_string()));
         }
-        if let Some(v) = params
+        let spt_filter = params
             .spt_version
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "all")
-        {
+            .filter(|s| !s.is_empty() && *s != "all");
+        if let Some(v) = spt_filter {
             qs.push(("filter[spt_version]", v.to_string()));
         }
         if let Some(cid) = params.category_id {
@@ -203,7 +203,11 @@ impl ForgeClient {
         let items: Vec<ForgeModSummary> = json
             .get("data")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(parse_mod_summary).collect())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| parse_mod_summary_for_filter(item, spt_filter))
+                    .collect()
+            })
             .unwrap_or_default();
 
         let meta = json.get("meta");
@@ -1115,12 +1119,17 @@ fn parse_versions(val: Option<&Value>) -> Vec<ForgeModVersion> {
                     .and_then(|x| x.as_str())
                     .map(ToOwned::to_owned),
                 builds,
+                spt_compat: "unknown".to_string(),
             })
         })
         .collect()
 }
 
 fn parse_mod_summary(v: &Value) -> Option<ForgeModSummary> {
+    parse_mod_summary_for_filter(v, None)
+}
+
+fn parse_mod_summary_for_filter(v: &Value, spt_filter: Option<&str>) -> Option<ForgeModSummary> {
     let id = v.get("id")?.as_i64()?;
     let name = v.get("name")?.as_str()?.to_string();
     let slug = v
@@ -1129,7 +1138,14 @@ fn parse_mod_summary(v: &Value) -> Option<ForgeModSummary> {
         .unwrap_or("")
         .to_string();
     let versions = parse_versions(v.get("versions"));
-    let latest_version = versions.into_iter().next();
+    let latest_version = match spt_filter {
+        Some(filter) => versions
+            .iter()
+            .find(|ver| crate::spt::matches_spt_filter(ver, filter))
+            .cloned()
+            .or_else(|| versions.into_iter().next()),
+        None => versions.into_iter().next(),
+    };
 
     let owner = v.get("owner");
     let owner_name = owner
@@ -1497,6 +1513,39 @@ mod tests {
             let err = client.fetch_forge_image(dir.path(), bad).await.unwrap_err();
             assert_eq!(err.code(), "UNSAFE_URL", "should reject {bad}");
         }
+    }
+
+    #[test]
+    fn picks_matching_latest_version_for_active_spt_filter() {
+        let json: Value = serde_json::json!({
+            "id": 902,
+            "name": "BigBrain",
+            "slug": "bigbrain",
+            "owner": { "name": "DrakiaXYZ" },
+            "versions": [
+                {
+                    "id": 17978,
+                    "version": "2.0.0",
+                    "spt_version_constraint": "~5.0.0",
+                    "downloads": 5599
+                },
+                {
+                    "id": 14411,
+                    "version": "1.5.0",
+                    "spt_version_constraint": "~4.1.0",
+                    "downloads": 140788
+                }
+            ]
+        });
+
+        let for_5 = parse_mod_summary_for_filter(&json, Some("5.0.x")).unwrap();
+        assert_eq!(for_5.latest_version.as_ref().unwrap().version, "2.0.0");
+
+        let for_4 = parse_mod_summary_for_filter(&json, Some("4.1.x")).unwrap();
+        assert_eq!(for_4.latest_version.as_ref().unwrap().version, "1.5.0");
+
+        let for_all = parse_mod_summary_for_filter(&json, None).unwrap();
+        assert_eq!(for_all.latest_version.as_ref().unwrap().version, "2.0.0");
     }
 
     #[test]

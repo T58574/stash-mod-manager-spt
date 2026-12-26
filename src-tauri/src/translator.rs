@@ -9,7 +9,7 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 
 const TRANSLATE_BASE_URL: &str = "https://translate.googleapis.com/translate_a/single";
-const USER_AGENT: &str = "stash-mod-manager/0.5.1 (+https://github.com/T58574/stash-mod-manager-spt)";
+const USER_AGENT: &str = "stash-mod-manager/0.6.0 (+https://github.com/T58574/stash-mod-manager-spt)";
 const MAX_CHUNK_CHARS: usize = 3500;
 const MAX_TEXTS_PER_CALL: usize = 200;
 // Digits-only marker so machine translation never transliterates/translates the delimiter.
