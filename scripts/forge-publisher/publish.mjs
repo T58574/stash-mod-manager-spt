@@ -93,8 +93,9 @@ Options:
 `);
 }
 
-async function fetchJson(url, headers = {}) {
+async function fetchJson(url, headers = {}, timeoutMs = 15_000) {
   const res = await fetch(url, {
+    signal: AbortSignal.timeout(timeoutMs),
     headers: {
       "User-Agent": "stash-forge-publisher/1.0",
       Accept: "application/json",
@@ -109,8 +110,9 @@ async function fetchJson(url, headers = {}) {
   return res.json();
 }
 
-async function fetchText(url) {
+async function fetchText(url, timeoutMs = 15_000) {
   const res = await fetch(url, {
+    signal: AbortSignal.timeout(timeoutMs),
     headers: { "User-Agent": "stash-forge-publisher/1.0" },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
@@ -456,10 +458,16 @@ async function main() {
   console.log(`  ZIP: ${rel.zipUrl}`);
   console.log(`  VT:  ${rel.vtUrl}`);
 
-  const existing = await getPublishedForgeVersions(opts.modId);
-  if (existing.includes(rel.version)) {
-    console.log(`\nVersion ${rel.version} is already published on Forge mod #${opts.modId}. Nothing to do.`);
-    return;
+  try {
+    const existing = await getPublishedForgeVersions(opts.modId);
+    if (existing.includes(rel.version)) {
+      console.log(`\nVersion ${rel.version} is already published on Forge mod #${opts.modId}. Nothing to do.`);
+      return;
+    }
+  } catch (err) {
+    console.warn(
+      `Warning: could not pre-check existing Forge versions (${err.message}); continuing in browser...`
+    );
   }
 
   const createUrl = `https://sp-mod.com/mod/${opts.modId}/version/create`;
