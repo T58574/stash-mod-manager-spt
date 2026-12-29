@@ -376,8 +376,8 @@ export const en = {
     MISSING_EXECUTABLE: "Executable not found inside SPT_Runtime.",
   },
   forgeLimit: {
-    cooldown429: "Forge API rate limit (429) — paused for ~{mins} min. Showing cached data.",
-    cooldown403: "Forge API daily limit (403) — paused for ~{mins} min to protect your IP.",
+    cooldown429: "Forge API rate limit (429): paused for ~{mins} min. Showing cached data.",
+    cooldown403: "Forge API daily limit (403): paused for ~{mins} min to protect your IP.",
     dailyGuard: "Forge API safety stop active ({used}/{limit} uncached calls in 24h). Showing cached data to prevent an IP ban.",
     dailyWarn: "High Forge API usage ({used}/{limit} uncached calls in 24h). Stash will pause automatically at {guard}.",
   },

@@ -378,8 +378,8 @@ export const ru: Dict = {
     MISSING_EXECUTABLE: "Исполняемый файл не найден в SPT_Runtime.",
   },
   forgeLimit: {
-    cooldown429: "Лимит Forge API (429) — запросы на паузе ещё ~{mins} мин. Показываем кэш.",
-    cooldown403: "Суточный лимит Forge API (403) — запросы на паузе ~{mins} мин для защиты IP.",
+    cooldown429: "Лимит Forge API (429): запросы на паузе ~{mins} мин. Показываем кэш.",
+    cooldown403: "Суточный лимит Forge API (403): запросы на паузе ~{mins} мин для защиты IP.",
     dailyGuard: "Защита от бана Forge API ({used}/{limit} запросов без кэша за 24ч). Запросы на паузе, показываем кэш.",
     dailyWarn: "Высокий расход Forge API ({used}/{limit} запросов без кэша за 24ч). Автопауза сработает на {guard}.",
   },

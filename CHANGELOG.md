@@ -3,6 +3,23 @@
 All notable changes to Stash Mod Manager are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - 2026-12-29
+
+### Added
+- Forge API rate-limit protection with a local 70 req/min pacer, persisted 429/403 cooldowns in SQLite, and a 2,300/2,500 daily uncached-request safety stop based on `cf-cache-status`. When paused, the app serves cached data and shows a status banner with the remaining cooldown time.
+- 24-hour uncached Forge API usage counter (`Forge API (24h uncached)`) in **Settings -> Catalog & storage**.
+
+### Changed
+- Raised local API cache lifetimes to match Forge's Cloudflare caching window: 30 minutes for catalog lists and update checks (with a 5-minute floor on manual update refreshes), 2 hours for mod/addon details and dependencies (with a 2-minute refresh floor), and 24 hours for version file trees.
+- Batched modpack and AI pack imports to fetch up to 40 mods per `/mods?filter[id]=...` call and up to 20 entries per `/mods/dependencies` call, cutting a 50-mod import from ~100 requests down to ~2-3.
+- Capped local archive matching (`Match on Forge` and `.zip`/`.7z` inspection) to at most 10 API requests per archive by reading version lists straight from search results instead of calling `get_mod_detail` on every candidate.
+- Derived `User-Agent` versions (`stash-mod-manager/0.6.1`) automatically from `Cargo.toml` across the Forge client, translator, and self-updater.
+
+### Fixed
+- Stopping immediately on HTTP 429 or 403 during batch imports and local archive matching instead of continuing through remaining entries.
+- Unified dependency cache keys to numeric `mod_id` between install preview and install execution so installing a mod after previewing it reuses the cached dependency response.
+- Sorted installed mod pairs before building `/mods/updates` cache keys so update checks stay deterministic.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added
