@@ -17,7 +17,7 @@ use crate::installer::{
 use crate::logs::{clear_log_file, list_log_sources as scan_log_sources, read_log_tail};
 use crate::models::{
     AdoptExistingResult, AppSettings, CacheStats, ConflictEntry, DiskModCandidate,
-    ExportedModEntry, ForgeAddonDetail, ForgeAddonSearchResponse, ForgeCategory,
+    ExportedModEntry, ForgeAddonDetail, ForgeAddonSearchResponse, ForgeApiStatus, ForgeCategory,
     ForgeDependencyItem, ForgeInstallPlan, ForgeModDetail, ForgeSearchParams, ForgeSearchResponse,
     ForgeSptVersion, ImportModlistItem, ImportModlistPlan, InstallMetaInput, InstallProgressEvent,
     InstallResult, InstalledMod, LocalMatchResult, LogContentResponse, LogSourceInfo,
@@ -368,14 +368,10 @@ pub async fn get_forge_install_plan(
     }
 
     let dependencies = if !spt_version.is_empty() {
-        let ident = detail
-            .summary
-            .guid
-            .clone()
-            .unwrap_or_else(|| detail.summary.id.to_string());
+        // Always key dependency lookups by numeric mod_id so install-plan and install reuse the same cache entry.
         state
             .forge
-            .resolve_dependencies(&state.db, &ident, &version.version, &spt_version)
+            .resolve_dependencies(&state.db, &detail.summary.id.to_string(), &version.version, &spt_version)
             .await
             .unwrap_or_default()
     } else {
@@ -918,6 +914,11 @@ pub async fn check_mod_updates(
 }
 
 #[tauri::command]
+pub fn get_forge_api_status(state: State<'_, AppState>) -> AppResult<ForgeApiStatus> {
+    state.forge.api_status(&state.db)
+}
+
+#[tauri::command]
 pub fn get_cache_stats(state: State<'_, AppState>) -> AppResult<CacheStats> {
     let backups_bytes = match require_spt_root(&state.db) {
         Ok(root) => dir_size(&backups_dir(&root)),
@@ -1290,9 +1291,34 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
         .filter_map(|e| e.forge_id)
         .collect();
 
+    // Pre-fetch all un-installed Forge mods in batched requests (up to 40 IDs per call)
+    // so importing large modpacks doesn't trigger per-mod rate-limit bursts.
+    let mod_ids_to_fetch: Vec<i64> = parsed
+        .entries
+        .iter()
+        .filter(|raw| {
+            raw.item_kind == "mod"
+                && raw.forge_id.is_some()
+                && !installed.iter().any(|m| {
+                    m.item_kind == raw.item_kind && m.forge_id == raw.forge_id
+                })
+        })
+        .filter_map(|raw| raw.forge_id)
+        .collect();
+
+    let batch_mods = if !mod_ids_to_fetch.is_empty() {
+        state
+            .forge
+            .get_mods_batch(&state.db, &mod_ids_to_fetch)
+            .await?
+    } else {
+        std::collections::HashMap::new()
+    };
+
     let mut items = Vec::with_capacity(parsed.entries.len());
     let mut deps_seen = HashSet::new();
     let mut dependencies = Vec::new();
+    let mut dep_pairs: Vec<(String, String)> = Vec::new();
     let mut total_download_bytes: u64 = 0;
 
     for raw in parsed.entries {
@@ -1401,6 +1427,9 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                         });
                     }
                 }
+                Err(err) if ForgeClient::is_rate_limit_error(&err) => {
+                    return Err(err);
+                }
                 Err(err) => {
                     items.push(ImportModlistItem {
                         entry: ExportedModEntry {
@@ -1426,13 +1455,13 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
             continue;
         }
 
-        // Standard Forge mod: always verify live and match SPT SemVer strictly.
-        match state.forge.get_mod_detail(&state.db, fid, false).await {
-            Ok(detail) => {
+        // Standard Forge mod: verified via batched lookup and matched against SPT SemVer strictly.
+        match batch_mods.get(&fid) {
+            Some((summary, versions)) => {
                 let compat_ver = if current_spt.is_some() {
                     let pinned = if !parsed.is_pack {
                         raw.version_id.and_then(|vid| {
-                            detail.versions.iter().find(|v| {
+                            versions.iter().find(|v| {
                                 v.id == vid
                                     && check_version_spt_compat(v, current_spt.as_deref())
                                         == "compatible"
@@ -1442,12 +1471,12 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                         None
                     };
                     pinned.or_else(|| {
-                        detail.versions.iter().find(|v| {
+                        versions.iter().find(|v| {
                             check_version_spt_compat(v, current_spt.as_deref()) == "compatible"
                         })
                     })
                 } else {
-                    detail.versions.first()
+                    versions.first()
                 };
 
                 if let Some(v) = compat_ver {
@@ -1458,27 +1487,16 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                     total_download_bytes =
                         total_download_bytes.saturating_add(build_size.unwrap_or(0));
 
-                    if let Some(sv) = current_spt.as_deref() {
-                        if let Ok(raw_deps) = state
-                            .forge
-                            .resolve_dependencies(&state.db, &fid.to_string(), &v.version, sv)
-                            .await
-                        {
-                            flatten_missing_deps(
-                                &raw_deps,
-                                &mut deps_seen,
-                                &pack_mod_ids,
-                                &mut dependencies,
-                            );
-                        }
+                    if current_spt.is_some() {
+                        dep_pairs.push((fid.to_string(), v.version.clone()));
                     }
 
                     items.push(ImportModlistItem {
                         entry: ExportedModEntry {
                             item_kind: "mod".to_string(),
                             forge_id: Some(fid),
-                            guid: detail.summary.guid,
-                            name: detail.summary.name,
+                            guid: summary.guid.clone(),
+                            name: summary.name.clone(),
                             version: v.version.clone(),
                             version_id: Some(v.id),
                             enabled: true,
@@ -1493,13 +1511,13 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                         error: None,
                     });
                 } else {
-                    let fallback = detail.versions.first();
+                    let fallback = versions.first();
                     items.push(ImportModlistItem {
                         entry: ExportedModEntry {
                             item_kind: "mod".to_string(),
                             forge_id: Some(fid),
-                            guid: detail.summary.guid,
-                            name: detail.summary.name,
+                            guid: summary.guid.clone(),
+                            name: summary.name.clone(),
                             version: fallback.map(|v| v.version.clone()).unwrap_or_default(),
                             version_id: None,
                             enabled: true,
@@ -1518,7 +1536,7 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                     });
                 }
             }
-            Err(err) => {
+            None => {
                 items.push(ImportModlistItem {
                     entry: ExportedModEntry {
                         item_kind: "mod".to_string(),
@@ -1536,9 +1554,36 @@ async fn resolve_import_plan(state: &AppState, raw_json: &str) -> AppResult<Impo
                     fika_compat: None,
                     spt_compat: None,
                     content_length: None,
-                    error: Some(err.to_string()),
+                    error: Some("Mod was not found on Forge.".to_string()),
                 });
             }
+        }
+    }
+
+    // Batch-resolve dependencies for all available mods in one (or a few) API calls.
+    if let (Some(sv), false) = (current_spt.as_deref(), dep_pairs.is_empty()) {
+        match state
+            .forge
+            .resolve_dependencies_batch(&state.db, &dep_pairs, sv)
+            .await
+        {
+            Ok(dep_map) => {
+                for (ident, ver) in &dep_pairs {
+                    let pair = format!("{ident}:{ver}");
+                    if let Some(raw_deps) = dep_map.get(&pair) {
+                        flatten_missing_deps(
+                            raw_deps,
+                            &mut deps_seen,
+                            &pack_mod_ids,
+                            &mut dependencies,
+                        );
+                    }
+                }
+            }
+            Err(err) if ForgeClient::is_rate_limit_error(&err) => {
+                return Err(err);
+            }
+            Err(_) => {}
         }
     }
 

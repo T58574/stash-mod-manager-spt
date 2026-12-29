@@ -329,6 +329,8 @@ export const en = {
     autoTranslateLabel: "Auto-translate English mod descriptions to Russian (when UI is RU)",
     keepBackups: "Keep downloaded .zip backups for installed versions",
     apiCacheEntries: "Cached API responses",
+    forgeDailyBudget: "Forge API (24h uncached)",
+    forgeCooldownActive: "Forge API paused",
     backupSize: "Archive backups",
     dbSize: "Database size",
     clearApiCache: "Clear API cache",
@@ -367,9 +369,17 @@ export const en = {
     CHECKSUM_MISSING: "Release is missing a checksum for this installer. Download manually from GitHub.",
     CHECKSUM_UNAVAILABLE: "Could not download SHA256SUMS.txt for verification.",
     NETWORK_OFFLINE: "Forge API is unreachable right now.",
-    RATE_LIMITED: "Forge API rate limit hit. Wait a moment and retry.",
+    RATE_LIMITED: "Forge API rate limit active (HTTP 429). Requests are paused to avoid extending the 1-hour block; cached data is shown when available.",
+    API_BANNED: "Forge API returned HTTP 403 (daily request limit reached). Requests are paused to protect your IP; the website still works.",
+    DAILY_LIMIT_GUARD: "Stash paused Forge API calls near the 2,500/day limit to protect your IP from an automatic ban. Cached data remains available.",
     NO_SPT_ROOT: "Set your SPT folder in Settings first.",
     MISSING_EXECUTABLE: "Executable not found inside SPT_Runtime.",
+  },
+  forgeLimit: {
+    cooldown429: "Forge API rate limit (429) — paused for ~{mins} min. Showing cached data.",
+    cooldown403: "Forge API daily limit (403) — paused for ~{mins} min to protect your IP.",
+    dailyGuard: "Forge API safety stop active ({used}/{limit} uncached calls in 24h). Showing cached data to prevent an IP ban.",
+    dailyWarn: "High Forge API usage ({used}/{limit} uncached calls in 24h). Stash will pause automatically at {guard}.",
   },
 };
 

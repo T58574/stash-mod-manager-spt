@@ -127,6 +127,14 @@ impl Database {
                 translated TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS forge_request_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                cache_hit INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_forge_request_log_ts ON forge_request_log(ts);
             ",
         )?;
 
@@ -282,6 +290,16 @@ impl Database {
     }
 
     pub fn get_cache(&self, key: &str, max_age_secs: u64) -> AppResult<Option<(String, bool)>> {
+        Ok(self
+            .get_cache_with_age(key, max_age_secs)?
+            .map(|(payload, fresh, _)| (payload, fresh)))
+    }
+
+    pub fn get_cache_with_age(
+        &self,
+        key: &str,
+        max_age_secs: u64,
+    ) -> AppResult<Option<(String, bool, u64)>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let row = conn
             .query_row(
@@ -294,9 +312,72 @@ impl Database {
             let now = now_unix();
             let age = now.saturating_sub(fetched_at.max(0) as u64);
             let fresh = age <= max_age_secs;
-            return Ok(Some((payload, fresh)));
+            return Ok(Some((payload, fresh, age)));
         }
         Ok(None)
+    }
+
+    pub fn record_forge_request(&self, cache_hit: bool) -> AppResult<()> {
+        let now = now_unix() as i64;
+        let cutoff = now.saturating_sub(86_400);
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO forge_request_log (ts, cache_hit) VALUES (?1, ?2)",
+            params![now, if cache_hit { 1 } else { 0 }],
+        )?;
+        let _ = conn.execute(
+            "DELETE FROM forge_request_log WHERE ts < ?1",
+            params![cutoff],
+        );
+        Ok(())
+    }
+
+    pub fn forge_usage_counts(&self) -> AppResult<(usize, usize)> {
+        let now = now_unix() as i64;
+        let min_cutoff = now.saturating_sub(60);
+        let day_cutoff = now.saturating_sub(86_400);
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let per_min: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM forge_request_log WHERE ts >= ?1",
+            params![min_cutoff],
+            |r| r.get(0),
+        )?;
+        let uncached_day: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM forge_request_log WHERE ts >= ?1 AND cache_hit = 0",
+            params![day_cutoff],
+            |r| r.get(0),
+        )?;
+        Ok((per_min.max(0) as usize, uncached_day.max(0) as usize))
+    }
+
+    pub fn get_forge_cooldown(&self) -> AppResult<Option<(u64, String)>> {
+        let Some(until_str) = self.get_setting("forge_blocked_until")? else {
+            return Ok(None);
+        };
+        let Ok(until) = until_str.parse::<u64>() else {
+            return Ok(None);
+        };
+        if until <= now_unix() {
+            let _ = self.clear_forge_cooldown();
+            return Ok(None);
+        }
+        let kind = self
+            .get_setting("forge_block_kind")?
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "429".to_string());
+        Ok(Some((until, kind)))
+    }
+
+    pub fn set_forge_cooldown(&self, until_unix: u64, kind: &str) -> AppResult<()> {
+        self.set_setting("forge_blocked_until", &until_unix.to_string())?;
+        self.set_setting("forge_block_kind", kind)?;
+        Ok(())
+    }
+
+    pub fn clear_forge_cooldown(&self) -> AppResult<()> {
+        self.set_setting("forge_blocked_until", "")?;
+        self.set_setting("forge_block_kind", "")?;
+        Ok(())
     }
 
     pub fn set_cache(&self, key: &str, payload: &str) -> AppResult<()> {
@@ -1090,5 +1171,26 @@ mod tests {
         db.delete_profile(prof.id).unwrap();
         assert!(db.list_profiles().unwrap().is_empty());
         assert_eq!(db.load_settings().unwrap().active_profile_id, None);
+
+        // Verify Forge request telemetry & cooldown persistence.
+        db.record_forge_request(false).unwrap();
+        db.record_forge_request(true).unwrap();
+        let (per_min, uncached_day) = db.forge_usage_counts().unwrap();
+        assert_eq!(per_min, 2);
+        assert_eq!(uncached_day, 1);
+
+        let future = now_unix() + 600;
+        db.set_forge_cooldown(future, "429").unwrap();
+        assert_eq!(db.get_forge_cooldown().unwrap(), Some((future, "429".to_string())));
+
+        // Clearing API cache must not wipe rate-limit telemetry or active cooldown.
+        db.clear_api_cache().unwrap();
+        let (per_min_after, uncached_after) = db.forge_usage_counts().unwrap();
+        assert_eq!(per_min_after, 2);
+        assert_eq!(uncached_after, 1);
+        assert_eq!(db.get_forge_cooldown().unwrap(), Some((future, "429".to_string())));
+
+        db.clear_forge_cooldown().unwrap();
+        assert_eq!(db.get_forge_cooldown().unwrap(), None);
     }
 }

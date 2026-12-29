@@ -336,6 +336,17 @@ export interface CacheStats {
   dbBytes: number;
 }
 
+export interface ForgeApiStatus {
+  requestsLastMinute: number;
+  minuteLimit: number;
+  uncachedLast24h: number;
+  dailyLimit: number;
+  dailyGuard: number;
+  dailyWarn: number;
+  cooldownUntil: number | null;
+  cooldownKind: string | null;
+}
+
 export interface AppPaths {
   appDataDir: string;
   dbPath: string;
@@ -541,6 +552,7 @@ export const api = {
     }),
   checkModUpdates: (forceRefresh = false) =>
     invoke<UpdatesResponse>("check_mod_updates", { forceRefresh }),
+  getForgeApiStatus: () => invoke<ForgeApiStatus>("get_forge_api_status"),
   getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
   clearCache: (clearBackups: boolean) => invoke<CacheStats>("clear_cache", { clearBackups }),
   getAppPaths: () => invoke<AppPaths>("get_app_paths"),

@@ -1,5 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ammonia::Builder as AmmoniaBuilder;
@@ -7,30 +8,53 @@ use reqwest::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
-use crate::db::Database;
+use crate::db::{now_unix, Database};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     ForgeAddonDetail, ForgeAddonSearchResponse, ForgeAddonSummary, ForgeAddonVersion,
-    ForgeCategory, ForgeDependencyItem, ForgeDependencyVersion, ForgeFileTree, ForgeLicense,
-    ForgeModBuild, ForgeModDetail, ForgeModSummary, ForgeModVersion, ForgeSearchParams,
-    ForgeSearchResponse, ForgeSourceLink, ForgeSptVersion, UpdateCheckEntry, UpdatesResponse,
+    ForgeApiStatus, ForgeCategory, ForgeDependencyItem, ForgeDependencyVersion, ForgeFileTree,
+    ForgeLicense, ForgeModBuild, ForgeModDetail, ForgeModSummary, ForgeModVersion,
+    ForgeSearchParams, ForgeSearchResponse, ForgeSourceLink, ForgeSptVersion, UpdateCheckEntry,
+    UpdatesResponse,
 };
 
 const BASE_URL: &str = "https://sp-mod.com/api/v0";
-const USER_AGENT: &str = "stash-mod-manager/0.6.0 (+https://github.com/T58574/stash-mod-manager-spt)";
+const USER_AGENT: &str = concat!(
+    "stash-mod-manager/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/T58574/stash-mod-manager-spt)"
+);
 const FORGE_REFERER: &str = "https://sp-mod.com/";
 const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 
+// Aligned with Forge API caching guidelines (Cloudflare caches up to 2h).
 const TTL_STATIC_SECS: u64 = 6 * 3600;
-const TTL_LIST_SECS: u64 = 5 * 60;
-const TTL_DETAIL_SECS: u64 = 15 * 60;
+const TTL_FILE_TREE_SECS: u64 = 24 * 3600;
+const TTL_DETAIL_SECS: u64 = 2 * 3600;
+const TTL_LIST_SECS: u64 = 30 * 60;
+const TTL_UPDATES_SECS: u64 = 30 * 60;
+
+// Minimum age before manual force_refresh hits Forge again (prevents refresh-spam MISSes).
+const MIN_UPDATES_REFRESH_SECS: u64 = 5 * 60;
+const MIN_DETAIL_REFRESH_SECS: u64 = 2 * 60;
+
+// Forge API limits: 100 req/min (all requests -> 1h 429 block), 2500 uncached/24h (-> 403 ban).
+pub const FORGE_MINUTE_CAP: usize = 70;
+pub const FORGE_DAILY_LIMIT: usize = 2500;
+pub const FORGE_DAILY_GUARD: usize = 2300;
+pub const FORGE_DAILY_WARN: usize = 1800;
+
+const DEFAULT_COOLDOWN_429_SECS: u64 = 3600;
+const DEFAULT_COOLDOWN_403_SECS: u64 = 3600;
 
 #[derive(Clone)]
 pub struct ForgeClient {
     http: Client,
     download_http: Client,
+    rate_window: Arc<AsyncMutex<VecDeque<Instant>>>,
 }
 
 impl ForgeClient {
@@ -46,7 +70,87 @@ impl ForgeClient {
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
             .build()?;
-        Ok(Self { http, download_http })
+        Ok(Self {
+            http,
+            download_http,
+            rate_window: Arc::new(AsyncMutex::new(VecDeque::new())),
+        })
+    }
+
+    pub fn is_rate_limit_error(err: &AppError) -> bool {
+        matches!(
+            err.code(),
+            "RATE_LIMITED" | "API_BANNED" | "DAILY_LIMIT_GUARD"
+        )
+    }
+
+    pub fn api_status(&self, db: &Database) -> AppResult<ForgeApiStatus> {
+        let (requests_last_minute, uncached_last_24h) = db.forge_usage_counts()?;
+        let cooldown = db.get_forge_cooldown()?;
+        let (cooldown_until, cooldown_kind) = match cooldown {
+            Some((until, kind)) => (Some(until), Some(kind)),
+            None if uncached_last_24h >= FORGE_DAILY_GUARD => {
+                (None, Some("daily_guard".to_string()))
+            }
+            None => (None, None),
+        };
+        Ok(ForgeApiStatus {
+            requests_last_minute,
+            minute_limit: FORGE_MINUTE_CAP,
+            uncached_last_24h,
+            daily_limit: FORGE_DAILY_LIMIT,
+            daily_guard: FORGE_DAILY_GUARD,
+            daily_warn: FORGE_DAILY_WARN,
+            cooldown_until,
+            cooldown_kind,
+        })
+    }
+
+    async fn acquire_rate_slot(&self) {
+        loop {
+            let sleep_for = {
+                let mut window = self.rate_window.lock().await;
+                let now = Instant::now();
+                while let Some(&front) = window.front() {
+                    if now.duration_since(front) >= Duration::from_secs(60) {
+                        window.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+
+                if window.len() >= FORGE_MINUTE_CAP {
+                    let oldest = *window.front().expect("non-empty window");
+                    let wait = Duration::from_secs(60)
+                        .saturating_sub(now.duration_since(oldest))
+                        + Duration::from_millis(200);
+                    Some(wait)
+                } else if window.len() >= 30 {
+                    // Gently pace sustained bursts so rapid batch lookups stay smooth.
+                    let min_gap = Duration::from_millis(180);
+                    if let Some(&last) = window.back() {
+                        let elapsed = now.duration_since(last);
+                        if elapsed < min_gap {
+                            Some(min_gap - elapsed)
+                        } else {
+                            window.push_back(now);
+                            None
+                        }
+                    } else {
+                        window.push_back(now);
+                        None
+                    }
+                } else {
+                    window.push_back(now);
+                    None
+                }
+            };
+
+            match sleep_for {
+                Some(wait) => tokio::time::sleep(wait).await,
+                None => return,
+            }
+        }
     }
 
     async fn get_json_cached(
@@ -57,30 +161,122 @@ impl ForgeClient {
         ttl_secs: u64,
         force_refresh: bool,
     ) -> AppResult<(Value, bool)> {
-        if !force_refresh {
-            if let Some((payload, fresh)) = db.get_cache(cache_key, ttl_secs)? {
-                if fresh {
-                    if let Ok(json) = serde_json::from_str::<Value>(&payload) {
-                        return Ok((json, false));
-                    }
+        self.get_json_cached_with_floor(db, cache_key, url, ttl_secs, force_refresh, 0)
+            .await
+    }
+
+    async fn get_json_cached_with_floor(
+        &self,
+        db: &Database,
+        cache_key: &str,
+        url: &str,
+        ttl_secs: u64,
+        force_refresh: bool,
+        min_refresh_secs: u64,
+    ) -> AppResult<(Value, bool)> {
+        let cached = db.get_cache_with_age(cache_key, ttl_secs)?;
+        if let Some((ref payload, fresh, age)) = cached {
+            if !force_refresh && fresh {
+                if let Ok(json) = serde_json::from_str::<Value>(payload) {
+                    return Ok((json, false));
+                }
+            }
+            if force_refresh && min_refresh_secs > 0 && age < min_refresh_secs {
+                if let Ok(json) = serde_json::from_str::<Value>(payload) {
+                    return Ok((json, true));
                 }
             }
         }
 
+        // Circuit breaker: stop sending requests while a 429/403 cooldown is active.
+        if let Some((until, kind)) = db.get_forge_cooldown()? {
+            if let Some((ref payload, _, _)) = cached {
+                if let Ok(json) = serde_json::from_str::<Value>(payload) {
+                    return Ok((json, true));
+                }
+            }
+            let mins = until.saturating_sub(now_unix()).div_ceil(60).max(1);
+            if kind == "403" {
+                return Err(AppError::coded(
+                    "API_BANNED",
+                    format!(
+                        "Forge API returned 403 (daily limit reached). Requests are paused for ~{mins} min to protect your IP."
+                    ),
+                ));
+            }
+            return Err(AppError::coded(
+                "RATE_LIMITED",
+                format!(
+                    "Forge API rate limit active. Requests are paused for ~{mins} min to avoid extending the block."
+                ),
+            ));
+        }
+
+        // Proactive daily safety stop before reaching Forge's 2500 uncached/24h ban threshold.
+        if let Ok((_, uncached_24h)) = db.forge_usage_counts() {
+            if uncached_24h >= FORGE_DAILY_GUARD {
+                if let Some((ref payload, _, _)) = cached {
+                    if let Ok(json) = serde_json::from_str::<Value>(payload) {
+                        return Ok((json, true));
+                    }
+                }
+                return Err(AppError::coded(
+                    "DAILY_LIMIT_GUARD",
+                    format!(
+                        "Reached Stash's safety limit ({uncached_24h}/{FORGE_DAILY_LIMIT} uncached Forge API calls in 24h). Paused to prevent an IP ban."
+                    ),
+                ));
+            }
+        }
+
+        self.acquire_rate_slot().await;
+
         match self.http.get(url).send().await {
             Ok(resp) => {
                 let status = resp.status();
+                let is_cf_hit = resp
+                    .headers()
+                    .get("cf-cache-status")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|v| v.trim().eq_ignore_ascii_case("HIT"))
+                    .unwrap_or(false);
+                let _ = db.record_forge_request(is_cf_hit);
+
                 if status.as_u16() == 429 {
-                    if let Some((payload, _)) = db.get_cache(cache_key, u64::MAX)? {
-                        if let Ok(json) = serde_json::from_str::<Value>(&payload) {
+                    let wait_secs = resp
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_retry_after_secs)
+                        .unwrap_or(DEFAULT_COOLDOWN_429_SECS);
+                    let _ = db.set_forge_cooldown(now_unix() + wait_secs, "429");
+                    if let Some((ref payload, _, _)) = cached {
+                        if let Ok(json) = serde_json::from_str::<Value>(payload) {
+                            return Ok((json, true));
+                        }
+                    }
+                    let mins = wait_secs.div_ceil(60).max(1);
+                    return Err(AppError::coded(
+                        "RATE_LIMITED",
+                        format!(
+                            "Forge API rate limit reached (HTTP 429). Requests paused for ~{mins} min."
+                        ),
+                    ));
+                }
+
+                if status.as_u16() == 403 {
+                    let _ = db.set_forge_cooldown(now_unix() + DEFAULT_COOLDOWN_403_SECS, "403");
+                    if let Some((ref payload, _, _)) = cached {
+                        if let Ok(json) = serde_json::from_str::<Value>(payload) {
                             return Ok((json, true));
                         }
                     }
                     return Err(AppError::coded(
-                        "RATE_LIMITED",
-                        "Forge API rate limit reached. Try again shortly.",
+                        "API_BANNED",
+                        "Forge API returned HTTP 403 (daily request limit reached or IP temporarily banned). Requests paused.",
                     ));
                 }
+
                 let text = resp.text().await?;
                 if !status.is_success() {
                     return Err(AppError::coded(
@@ -101,8 +297,8 @@ impl ForgeClient {
             }
             Err(err) => {
                 // Fall back to stale cache when offline.
-                if let Some((payload, _)) = db.get_cache(cache_key, u64::MAX)? {
-                    if let Ok(json) = serde_json::from_str::<Value>(&payload) {
+                if let Some((ref payload, _, _)) = cached {
+                    if let Ok(json) = serde_json::from_str::<Value>(payload) {
                         return Ok((json, true));
                     }
                 }
@@ -243,7 +439,14 @@ impl ForgeClient {
         let url = format!("{BASE_URL}/mod/{mod_id}?include=versions,license,category,source_code_links");
         let cache_key = format!("mod_detail:{mod_id}");
         let (json, from_cache) = self
-            .get_json_cached(db, &cache_key, &url, TTL_DETAIL_SECS, force_refresh)
+            .get_json_cached_with_floor(
+                db,
+                &cache_key,
+                &url,
+                TTL_DETAIL_SECS,
+                force_refresh,
+                MIN_DETAIL_REFRESH_SECS,
+            )
             .await?;
         let data = json
             .get("data")
@@ -300,6 +503,67 @@ impl ForgeClient {
         })
     }
 
+    /// Fetch summaries and version lists for many Forge mod IDs in batched requests
+    /// (up to 40 IDs per API call), reusing already-cached `mod_detail` entries first.
+    pub async fn get_mods_batch(
+        &self,
+        db: &Database,
+        mod_ids: &[i64],
+    ) -> AppResult<HashMap<i64, (ForgeModSummary, Vec<ForgeModVersion>)>> {
+        let mut out: HashMap<i64, (ForgeModSummary, Vec<ForgeModVersion>)> = HashMap::new();
+        let mut to_fetch: Vec<i64> = Vec::new();
+        let mut seen: HashSet<i64> = HashSet::new();
+
+        for &id in mod_ids {
+            if id <= 0 || !seen.insert(id) {
+                continue;
+            }
+            let detail_key = format!("mod_detail:{id}");
+            if let Ok(Some((payload, true))) = db.get_cache(&detail_key, TTL_DETAIL_SECS) {
+                if let Ok(json) = serde_json::from_str::<Value>(&payload) {
+                    if let Some(data) = json.get("data") {
+                        if let Some(summary) = parse_mod_summary(data) {
+                            let versions = parse_versions(data.get("versions"));
+                            out.insert(id, (summary, versions));
+                            continue;
+                        }
+                    }
+                }
+            }
+            to_fetch.push(id);
+        }
+
+        to_fetch.sort_unstable();
+        for chunk in to_fetch.chunks(40) {
+            let ids_csv = chunk
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let url = build_url(
+                &format!("{BASE_URL}/mods"),
+                &[
+                    ("filter[id]", ids_csv.clone()),
+                    ("include", "versions,category".to_string()),
+                    ("per_page", "50".to_string()),
+                ],
+            );
+            let cache_key = format!("mods_batch:{ids_csv}");
+            let (json, _) = self
+                .get_json_cached(db, &cache_key, &url, TTL_DETAIL_SECS, false)
+                .await?;
+            if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(summary) = parse_mod_summary(item) {
+                        let versions = parse_versions(item.get("versions"));
+                        out.insert(summary.id, (summary, versions));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub async fn get_file_tree(
         &self,
         db: &Database,
@@ -309,10 +573,12 @@ impl ForgeClient {
         let url = format!("{BASE_URL}/mod/{mod_id}/versions/{version_id}/file-tree");
         let cache_key = format!("file_tree:{mod_id}:{version_id}");
         let res = self
-            .get_json_cached(db, &cache_key, &url, TTL_STATIC_SECS, false)
+            .get_json_cached(db, &cache_key, &url, TTL_FILE_TREE_SECS, false)
             .await;
-        let Ok((json, _)) = res else {
-            return Ok(None);
+        let (json, _) = match res {
+            Ok(pair) => pair,
+            Err(err) if Self::is_rate_limit_error(&err) => return Err(err),
+            Err(_) => return Ok(None),
         };
         let Some(data) = json.get("data") else {
             return Ok(None);
@@ -382,6 +648,90 @@ impl ForgeClient {
         Ok(items)
     }
 
+    pub async fn resolve_dependencies_batch(
+        &self,
+        db: &Database,
+        pairs: &[(String, String)],
+        spt_version: &str,
+    ) -> AppResult<HashMap<String, Vec<ForgeDependencyItem>>> {
+        let mut out: HashMap<String, Vec<ForgeDependencyItem>> = HashMap::new();
+        if spt_version.trim().is_empty() || pairs.is_empty() {
+            return Ok(out);
+        }
+
+        let (installed_ids, installed_guids) = db.installed_forge_ids_and_guids()?;
+        let mut to_fetch: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for (ident, ver) in pairs {
+            let pair = format!("{ident}:{ver}");
+            if !seen.insert(pair.clone()) {
+                continue;
+            }
+            let single_key = format!("deps:{pair}:{spt_version}");
+            if let Ok(Some((payload, true))) = db.get_cache(&single_key, TTL_DETAIL_SECS) {
+                if let Ok(json) = serde_json::from_str::<Value>(&payload) {
+                    let list = json
+                        .get("data")
+                        .and_then(|v| v.as_object())
+                        .and_then(|m| m.get(&pair).or_else(|| m.values().next()))
+                        .and_then(|v| v.as_array());
+                    let items = list
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| parse_dep_item(v, &installed_ids, &installed_guids))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    out.insert(pair, items);
+                    continue;
+                }
+            }
+            to_fetch.push(pair);
+        }
+
+        to_fetch.sort();
+        for chunk in to_fetch.chunks(20) {
+            let mods_param = chunk.join(",");
+            let url = build_url(
+                &format!("{BASE_URL}/mods/dependencies"),
+                &[
+                    ("mods", mods_param.clone()),
+                    ("spt_version", spt_version.to_string()),
+                ],
+            );
+            let batch_key = format!("deps_batch:{spt_version}:{mods_param}");
+            let (json, _) = self
+                .get_json_cached(db, &batch_key, &url, TTL_DETAIL_SECS, false)
+                .await?;
+            let data = json.get("data").and_then(|v| v.as_object());
+
+            for pair in chunk {
+                let raw_arr = data.and_then(|m| m.get(pair)).and_then(|v| v.as_array());
+                let items = raw_arr
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| parse_dep_item(v, &installed_ids, &installed_guids))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // Prime per-mod dependency cache so single-mod install/plan calls reuse this result.
+                if let Some(arr) = raw_arr {
+                    let single_key = format!("deps:{pair}:{spt_version}");
+                    let synthetic = serde_json::json!({
+                        "success": true,
+                        "data": { pair: arr }
+                    });
+                    if let Ok(text) = serde_json::to_string(&synthetic) {
+                        let _ = db.set_cache(&single_key, &text);
+                    }
+                }
+                out.insert(pair.clone(), items);
+            }
+        }
+        Ok(out)
+    }
+
     pub async fn check_updates(
         &self,
         db: &Database,
@@ -416,6 +766,7 @@ impl ForgeClient {
             });
         }
 
+        pairs.sort();
         let mods_param = pairs.join(",");
         let url = build_url(
             &format!("{BASE_URL}/mods/updates"),
@@ -426,7 +777,14 @@ impl ForgeClient {
         );
         let cache_key = format!("updates:{spt_version}:{mods_param}");
         let (json, from_cache) = self
-            .get_json_cached(db, &cache_key, &url, TTL_LIST_SECS, force_refresh)
+            .get_json_cached_with_floor(
+                db,
+                &cache_key,
+                &url,
+                TTL_UPDATES_SECS,
+                force_refresh,
+                MIN_UPDATES_REFRESH_SECS,
+            )
             .await?;
 
         let data = json.get("data").unwrap_or(&Value::Null);
@@ -459,81 +817,117 @@ impl ForgeClient {
             .map(|p| p.replace('\\', "/").to_ascii_lowercase())
             .collect();
 
-        let queries = build_match_queries(file_name, file_paths);
+        let queries: Vec<String> = build_match_queries(file_name, file_paths)
+            .into_iter()
+            .take(2)
+            .collect();
         if queries.is_empty() {
             return Ok((None, None, "none".to_string()));
         }
+
+        // Strict per-archive request budget so matching local files can never trigger 429/403 bursts:
+        // at most 2 search calls + 4 unique candidates x 2 version file-trees = <= 10 requests total.
+        const MAX_CANDIDATES: usize = 4;
+        const MAX_VERSIONS_PER_CANDIDATE: usize = 2;
 
         let mut seen_ids: HashSet<i64> = HashSet::new();
         let mut best: Option<(ForgeModSummary, ForgeModVersion, f64)> = None;
         let fname_lower = file_name.to_ascii_lowercase();
 
         for query in queries {
+            if seen_ids.len() >= MAX_CANDIDATES {
+                break;
+            }
             // Keep Forge's default relevance order (never sort=-downloads, which buries newer mods).
+            // Versions are already embedded via include=versions,category — no extra get_mod_detail calls needed.
             let url = build_url(
                 &format!("{BASE_URL}/mods"),
                 &[
                     ("include", "versions,category".to_string()),
                     ("query", query),
                     ("page", "1".to_string()),
-                    ("per_page", "8".to_string()),
+                    ("per_page", "5".to_string()),
                 ],
             );
             let cache_key = format!("match:{url}");
-            let Ok((json, _)) = self
+            let (json, _) = match self
                 .get_json_cached(db, &cache_key, &url, TTL_LIST_SECS, false)
                 .await
-            else {
-                continue;
+            {
+                Ok(pair) => pair,
+                Err(err) if Self::is_rate_limit_error(&err) => return Err(err),
+                Err(_) => continue,
             };
-            let candidates: Vec<ForgeModSummary> = json
+
+            let raw_candidates = json
                 .get("data")
                 .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(parse_mod_summary).collect())
+                .cloned()
                 .unwrap_or_default();
 
-            for cand in candidates.into_iter().take(8) {
-                if !seen_ids.insert(cand.id) {
-                    continue;
+            for item in raw_candidates.iter().take(5) {
+                if seen_ids.len() >= MAX_CANDIDATES {
+                    break;
                 }
-                let Ok(detail) = self.get_mod_detail(db, cand.id, false).await else {
+                let Some(summary) = parse_mod_summary(item) else {
                     continue;
                 };
-                let mut versions_to_check = Vec::new();
-                for v in &detail.versions {
+                if !seen_ids.insert(summary.id) {
+                    continue;
+                }
+                let versions = parse_versions(item.get("versions"));
+                let mut versions_to_check: Vec<&ForgeModVersion> = Vec::new();
+                for v in &versions {
                     if fname_lower.contains(&v.version.to_ascii_lowercase()) {
                         versions_to_check.push(v);
                     }
                 }
                 if versions_to_check.is_empty() {
-                    for v in detail.versions.iter().take(3) {
-                        if spt_version.is_none() || versions_to_check.len() < 3 {
+                    if let Some(sv) = spt_version {
+                        for v in &versions {
+                            if crate::spt::check_version_spt_compat(v, Some(sv)) == "compatible" {
+                                versions_to_check.push(v);
+                                if versions_to_check.len() >= MAX_VERSIONS_PER_CANDIDATE {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    for v in &versions {
+                        if versions_to_check.len() >= MAX_VERSIONS_PER_CANDIDATE {
+                            break;
+                        }
+                        if !versions_to_check.iter().any(|existing| existing.id == v.id) {
                             versions_to_check.push(v);
                         }
                     }
                 }
 
-                for v in versions_to_check.into_iter().take(3) {
-                    if let Ok(Some(tree)) = self.get_file_tree(db, detail.summary.id, v.id).await {
-                        if !tree.files.is_empty() {
-                            let remote_set: HashSet<String> = tree
-                                .files
-                                .iter()
-                                .map(|p| p.replace('\\', "/").to_ascii_lowercase())
-                                .collect();
-                            let overlap = local_set.intersection(&remote_set).count();
-                            let denom = local_set.len().max(remote_set.len()).max(1);
-                            let score = overlap as f64 / denom as f64;
-                            if score >= 0.5
-                                && best
-                                    .as_ref()
-                                    .map(|(_, _, prev)| score > *prev)
-                                    .unwrap_or(true)
-                            {
-                                best = Some((detail.summary.clone(), v.clone(), score));
-                                if score >= 0.99 {
-                                    return Ok((Some(detail.summary), Some(v.clone()), "exact".to_string()));
-                                }
+                for v in versions_to_check.into_iter().take(MAX_VERSIONS_PER_CANDIDATE) {
+                    let tree = match self.get_file_tree(db, summary.id, v.id).await {
+                        Ok(Some(t)) => t,
+                        Ok(None) => continue,
+                        Err(err) if Self::is_rate_limit_error(&err) => return Err(err),
+                        Err(_) => continue,
+                    };
+                    if !tree.files.is_empty() {
+                        let remote_set: HashSet<String> = tree
+                            .files
+                            .iter()
+                            .map(|p| p.replace('\\', "/").to_ascii_lowercase())
+                            .collect();
+                        let overlap = local_set.intersection(&remote_set).count();
+                        let denom = local_set.len().max(remote_set.len()).max(1);
+                        let score = overlap as f64 / denom as f64;
+                        if score >= 0.5
+                            && best
+                                .as_ref()
+                                .map(|(_, _, prev)| score > *prev)
+                                .unwrap_or(true)
+                        {
+                            best = Some((summary.clone(), v.clone(), score));
+                            if score >= 0.99 {
+                                return Ok((Some(summary), Some(v.clone()), "exact".to_string()));
                             }
                         }
                     }
@@ -613,7 +1007,14 @@ impl ForgeClient {
         let url = format!("{BASE_URL}/addon/{addon_id}?include=versions,mod,license,source_code_links");
         let cache_key = format!("addon_detail:{addon_id}");
         let (json, from_cache) = self
-            .get_json_cached(db, &cache_key, &url, TTL_DETAIL_SECS, force_refresh)
+            .get_json_cached_with_floor(
+                db,
+                &cache_key,
+                &url,
+                TTL_DETAIL_SECS,
+                force_refresh,
+                MIN_DETAIL_REFRESH_SECS,
+            )
             .await?;
         let data = json
             .get("data")
@@ -671,11 +1072,13 @@ impl ForgeClient {
     ) -> AppResult<Option<ForgeFileTree>> {
         let url = format!("{BASE_URL}/addon/{addon_id}/versions/{version_id}/file-tree");
         let cache_key = format!("addon_file_tree:{addon_id}:{version_id}");
-        let Ok((json, _)) = self
-            .get_json_cached(db, &cache_key, &url, TTL_STATIC_SECS, false)
+        let (json, _) = match self
+            .get_json_cached(db, &cache_key, &url, TTL_FILE_TREE_SECS, false)
             .await
-        else {
-            return Ok(None);
+        {
+            Ok(pair) => pair,
+            Err(err) if Self::is_rate_limit_error(&err) => return Err(err),
+            Err(_) => return Ok(None),
         };
         let Some(data) = json.get("data") else {
             return Ok(None);
@@ -958,6 +1361,10 @@ fn extract_img_srcs(html: &str) -> Vec<String> {
         rest = &rest[end + 1..];
     }
     out
+}
+
+fn parse_retry_after_secs(val: &str) -> Option<u64> {
+    val.trim().parse::<u64>().ok().map(|s| s.clamp(60, 7200))
 }
 
 pub fn is_safe_http_url(url: &str) -> bool {
@@ -1559,5 +1966,87 @@ mod tests {
         );
         assert!(qs.contains(&"custom archive".to_string()));
         assert!(qs.contains(&"plates overhaul".to_string()));
+    }
+
+    #[test]
+    fn parses_and_clamps_retry_after_header() {
+        assert_eq!(parse_retry_after_secs("10"), Some(60));
+        assert_eq!(parse_retry_after_secs(" 3600 "), Some(3600));
+        assert_eq!(parse_retry_after_secs("99999"), Some(7200));
+        assert_eq!(parse_retry_after_secs("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+    }
+
+    #[tokio::test]
+    async fn circuit_breaker_serves_stale_cache_or_blocks_without_network() {
+        let db = Database::open_in_memory().unwrap();
+        let client = ForgeClient::new().unwrap();
+        db.set_forge_cooldown(now_unix() + 1800, "429").unwrap();
+
+        // No cache -> returns RATE_LIMITED immediately without hitting network.
+        let err = client
+            .get_json_cached(&db, "missing_key", "http://127.0.0.1:1/never", 60, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "RATE_LIMITED");
+        assert!(ForgeClient::is_rate_limit_error(&err));
+
+        // Cached entry -> returns stale cache (from_cache = true) even with force_refresh = true.
+        db.set_cache("cached_key", r#"{"success":true,"data":{"ok":1}}"#)
+            .unwrap();
+        let (json, from_cache) = client
+            .get_json_cached(&db, "cached_key", "http://127.0.0.1:1/never", 0, true)
+            .await
+            .unwrap();
+        assert!(from_cache);
+        assert_eq!(json["data"]["ok"], 1);
+
+        // 403 cooldown -> returns API_BANNED when uncached.
+        db.set_forge_cooldown(now_unix() + 1800, "403").unwrap();
+        let err_403 = client
+            .get_json_cached(&db, "missing_key_2", "http://127.0.0.1:1/never", 60, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err_403.code(), "API_BANNED");
+    }
+
+    #[tokio::test]
+    async fn force_refresh_respects_min_refresh_floor() {
+        let db = Database::open_in_memory().unwrap();
+        let client = ForgeClient::new().unwrap();
+        db.set_cache("upd_key", r#"{"success":true,"data":{"v":42}}"#)
+            .unwrap();
+
+        // Entry was just written (age ~0s < 300s), so force_refresh must reuse cache.
+        let (json, from_cache) = client
+            .get_json_cached_with_floor(
+                &db,
+                "upd_key",
+                "http://127.0.0.1:1/never",
+                1800,
+                true,
+                300,
+            )
+            .await
+            .unwrap();
+        assert!(from_cache);
+        assert_eq!(json["data"]["v"], 42);
+    }
+
+    #[tokio::test]
+    async fn daily_guard_stops_requests_before_ban_threshold() {
+        let db = Database::open_in_memory().unwrap();
+        let client = ForgeClient::new().unwrap();
+        for _ in 0..FORGE_DAILY_GUARD {
+            db.record_forge_request(false).unwrap();
+        }
+        let err = client
+            .get_json_cached(&db, "uncached_daily", "http://127.0.0.1:1/never", 60, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "DAILY_LIMIT_GUARD");
+
+        let status = client.api_status(&db).unwrap();
+        assert_eq!(status.uncached_last_24h, FORGE_DAILY_GUARD);
+        assert_eq!(status.cooldown_kind.as_deref(), Some("daily_guard"));
     }
 }

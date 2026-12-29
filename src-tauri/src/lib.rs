@@ -155,6 +155,7 @@ pub fn run() {
             commands::inspect_local_archive,
             commands::install_local_archive,
             commands::check_mod_updates,
+            commands::get_forge_api_status,
             commands::get_cache_stats,
             commands::clear_cache,
             commands::get_app_paths,

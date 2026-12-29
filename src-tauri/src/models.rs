@@ -473,6 +473,19 @@ pub struct CacheStats {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ForgeApiStatus {
+    pub requests_last_minute: usize,
+    pub minute_limit: usize,
+    pub uncached_last_24h: usize,
+    pub daily_limit: usize,
+    pub daily_guard: usize,
+    pub daily_warn: usize,
+    pub cooldown_until: Option<u64>,
+    pub cooldown_kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModProfile {
     pub id: i64,
     pub name: String,

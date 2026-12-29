@@ -2,13 +2,14 @@
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { Upload, X } from "@lucide/svelte";
+  import { Upload, X, AlertTriangle } from "@lucide/svelte";
 
   import {
     api,
     type AppSettings,
     type AppUpdateInfo,
     type ConflictEntry,
+    type ForgeApiStatus,
     type ForgeDependencyItem,
     type ImportModlistPlan,
     type InstallMetaInput,
@@ -52,6 +53,7 @@
   let buildBusy = $state(false);
   let conflicts = $state<ConflictEntry[]>([]);
   let running = $state<RunningProcesses>({ server: false, launcher: false, game: false });
+  let forgeApiStatus = $state<ForgeApiStatus | null>(null);
 
   let importPlan = $state<ImportModlistPlan | null>(null);
   let importSelected = $state<Record<string, boolean>>({});
@@ -86,6 +88,44 @@
   );
   const activeConflictCount = $derived(conflicts.filter((c) => c.active).length);
   const hasForgeMods = $derived(installedMods.some((m) => m.itemKind === "mod" && m.forgeId !== null));
+
+  const forgeLimitBanner = $derived.by<{ severity: "fault" | "warn"; text: string } | null>(() => {
+    const st = forgeApiStatus;
+    if (!st) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (st.cooldownKind === "403" && st.cooldownUntil && st.cooldownUntil > nowSec) {
+      const mins = Math.max(1, Math.ceil((st.cooldownUntil - nowSec) / 60));
+      return {
+        severity: "fault",
+        text: dict.forgeLimit.cooldown403.replace("{mins}", String(mins)),
+      };
+    }
+    if (st.cooldownKind === "429" && st.cooldownUntil && st.cooldownUntil > nowSec) {
+      const mins = Math.max(1, Math.ceil((st.cooldownUntil - nowSec) / 60));
+      return {
+        severity: "warn",
+        text: dict.forgeLimit.cooldown429.replace("{mins}", String(mins)),
+      };
+    }
+    if (st.cooldownKind === "daily_guard" || st.uncachedLast24h >= st.dailyGuard) {
+      return {
+        severity: "fault",
+        text: dict.forgeLimit.dailyGuard
+          .replace("{used}", String(st.uncachedLast24h))
+          .replace("{limit}", String(st.dailyLimit)),
+      };
+    }
+    if (st.uncachedLast24h >= st.dailyWarn) {
+      return {
+        severity: "warn",
+        text: dict.forgeLimit.dailyWarn
+          .replace("{used}", String(st.uncachedLast24h))
+          .replace("{limit}", String(st.dailyLimit))
+          .replace("{guard}", String(st.dailyGuard)),
+      };
+    }
+    return null;
+  });
 
   function notify(kind: ToastItem["kind"], text: string) {
     const id = nextToastId++;
@@ -133,6 +173,14 @@
     }
   }
 
+  async function refreshForgeStatus() {
+    try {
+      forgeApiStatus = await api.getForgeApiStatus();
+    } catch {
+      // ignore transient poll failures
+    }
+  }
+
   async function boot() {
     try {
       const s = await api.getSettings();
@@ -140,7 +188,7 @@
       if (s.sptRoot) {
         inspection = await api.inspectSptPath(s.sptRoot);
       }
-      await Promise.all([refreshLibrary(), refreshProcesses()]);
+      await Promise.all([refreshLibrary(), refreshProcesses(), refreshForgeStatus()]);
       // Silent one-shot update check on startup; ignores offline errors cleanly.
       api.checkAppUpdate().then((info) => (appUpdate = info)).catch(() => {});
     } catch (e) {
@@ -151,6 +199,7 @@
   $effect(() => {
     boot();
     const timer = window.setInterval(refreshProcesses, 4000);
+    const apiStatusTimer = window.setInterval(refreshForgeStatus, 10000);
     let unlisten: (() => void) | undefined;
     let unlistenProgress: (() => void) | undefined;
 
@@ -206,6 +255,7 @@
 
     return () => {
       window.clearInterval(timer);
+      window.clearInterval(apiStatusTimer);
       if (progressClearTimer !== null) window.clearTimeout(progressClearTimer);
       unlisten?.();
       unlistenProgress?.();
@@ -785,6 +835,17 @@
     />
 
     <main class="workspace">
+      {#if forgeLimitBanner}
+        <div
+          class="forge-limit-banner"
+          class:is-fault={forgeLimitBanner.severity === "fault"}
+          role="status"
+        >
+          <AlertTriangle size={14} />
+          <span class="tabular">{forgeLimitBanner.text}</span>
+        </div>
+      {/if}
+      <div class="workspace-body">
       {#if activePage === "installed"}
         <LibraryView
           {dict}
@@ -897,6 +958,7 @@
           onNotify={notify}
         />
       {/if}
+      </div>
     </main>
 
     {#if draggingZip}
@@ -1091,7 +1153,15 @@
     flex: 1;
     min-width: 0;
     height: 100%;
+    display: flex;
+    flex-direction: column;
     background: var(--surface-bench);
+    overflow: hidden;
+  }
+
+  .workspace-body {
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
   }
 
@@ -1274,5 +1344,23 @@
     bottom: 20px;
     z-index: 85;
     width: min(390px, calc(100vw - 40px));
+  }
+
+  .forge-limit-banner {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 16px;
+    font-size: 12.5px;
+    background: var(--status-warn-soft);
+    border-bottom: 1px solid color-mix(in srgb, var(--status-warn) 38%, transparent);
+    color: var(--status-warn);
+  }
+
+  .forge-limit-banner.is-fault {
+    background: var(--status-fault-soft);
+    border-bottom-color: color-mix(in srgb, var(--status-fault) 42%, transparent);
+    color: var(--status-fault);
   }
 </style>

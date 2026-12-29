@@ -7,6 +7,7 @@
     type AppSettings,
     type AppUpdateInfo,
     type CacheStats,
+    type ForgeApiStatus,
     type SptInspection,
   } from "../api/backend";
   import type { Dict } from "../i18n/en";
@@ -36,6 +37,7 @@
 
   let versionOverride = $state("");
   let cacheStats = $state<CacheStats | null>(null);
+  let forgeStatus = $state<ForgeApiStatus | null>(null);
   let checkingApp = $state(false);
   let installingApp = $state(false);
   let loaded = $state(false);
@@ -49,7 +51,12 @@
   });
 
   async function refreshStats() {
-    cacheStats = await api.getCacheStats().catch(() => null);
+    const [stats, status] = await Promise.all([
+      api.getCacheStats().catch(() => null),
+      api.getForgeApiStatus().catch(() => null),
+    ]);
+    cacheStats = stats;
+    forgeStatus = status;
   }
 
   async function pickFolder() {
@@ -243,11 +250,23 @@
       </label>
 
       {#if cacheStats}
-        <div class="info-grid three">
+        <div class="info-grid">
           <div class="info-cell">
             <span class="label">{dict.settings.apiCacheEntries}</span>
             <strong class="tabular">{cacheStats.apiEntries}</strong>
           </div>
+          {#if forgeStatus}
+            <div class="info-cell">
+              <span class="label">{dict.settings.forgeDailyBudget}</span>
+              <strong
+                class="tabular"
+                class:budget-warn={forgeStatus.uncachedLast24h >= forgeStatus.dailyWarn && forgeStatus.uncachedLast24h < forgeStatus.dailyGuard}
+                class:budget-fault={forgeStatus.uncachedLast24h >= forgeStatus.dailyGuard || forgeStatus.cooldownKind === "403"}
+              >
+                {forgeStatus.uncachedLast24h} / {forgeStatus.dailyLimit}
+              </strong>
+            </div>
+          {/if}
           <div class="info-cell">
             <span class="label">{dict.settings.backupSize}</span>
             <strong class="tabular">{formatBytes(cacheStats.backupsBytes)}</strong>
@@ -447,10 +466,6 @@
     gap: 10px;
   }
 
-  .info-grid.three {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
   .info-cell {
     background: var(--surface-bench);
     border: 1px solid var(--border-subtle);
@@ -519,5 +534,13 @@
     font-size: 12.5px;
     padding-top: 6px;
     border-top: 1px solid var(--border-subtle);
+  }
+
+  .budget-warn {
+    color: var(--status-warn);
+  }
+
+  .budget-fault {
+    color: var(--status-fault);
   }
 </style>
