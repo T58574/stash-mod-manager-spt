@@ -1,41 +1,41 @@
 # Stash Mod Manager
 
-Fast, lightweight desktop mod manager for Single Player Tushonka (SPT 4.x / 5.x), powered by the public [Forge API](https://sp-mod.com/developers).
+Desktop mod manager for Single Player Tushonka (SPT 4.x and 5.x), built with Rust, Tauri v2, and Svelte 5 on top of the public [Forge API](https://sp-mod.com/developers).
 
-Built with Rust, Tauri v2, and Svelte 5 for low memory footprint, safe manifest-tracked installs, and a clean interface without clutter.
+Every installed file is indexed in a local SQLite database by SHA-256 hash. Toggling, updating, or removing a mod only touches files owned by that mod, keeping shared folders and edited configs intact.
 
-## Features
+## What it does
 
-- **Welcome setup & bilingual UI**: English and Russian interface with instant switching, automatic SPT folder detection, and installation health checks on first launch.
-- **Manifest-tracked installs**: Every installed file across `BepInEx/patchers`, `BepInEx/plugins`, and `SPT_Runtime/user/mods` is recorded in SQLite with its SHA-256 hash so shared folders are never corrupted when toggling or removing a mod.
-- **Instant enable / disable**: Moves tracked files atomically inside `.modmanager/disabled/` on the same volume, with dependency warnings and conflict checks.
-- **Forge catalog browser**: Search and filter by SPT version, category, and Fika compatibility. Full mod view renders sanitized HTML descriptions with interactive tabs, image lightbox, Markdown changelogs, resolved dependencies, and verified archive file trees.
-- **Local `.zip` drag-and-drop**: Normalizes single-folder wrapper archives, rejects path traversal (`zip-slip`), symlinks, and legacy 3.x layouts, and matches archives against Forge to fetch metadata, updates, and dependencies.
-- **Safe updates & rollback**: Checks `/api/v0/mods/updates`, preserves user-edited configs (detected via SHA-256 and config paths), checks for running `SPT.Server.exe` / `EscapeFromTarkov.exe` before mutating files, and rolls back failed transactions.
-- **Profiles & shareable mod lists**: Save/apply named mod profiles (e.g. Solo vs Fika) and export/import `stash-mod-manager/modlist@1` JSON lists (also reads legacy `spt-mod-manager/modlist@1`) with automatic Forge installation.
-- **Forge Addons & re-linking**: Browse and install Forge addons (`/api/v0/addons`) without ID collisions, and match already-installed local mods back to Forge using relevance search and archive path fallbacks.
-- **Log & error viewer**: Inspect tails of `BepInEx/LogOutput.log`, `SPT_Runtime/user/logs/Launcher.log`, newest server log, and client error logs with warning/error filtering and one-click copy.
-- **Built-in launch controls**: Start `SPT.Server.exe` and `SPT.Launcher.exe` directly with live process status.
-- **Verified self-updates**: Checks GitHub Releases for newer versions, verifies `SHA256SUMS.txt`, and launches the NSIS installer.
-- **Core protection & SemVer checks**: Blocks mods from overwriting SPT/client/BepInEx core files, checks SemVer compatibility ranges strictly (flagging incompatible server mods), and supports manual version overrides.
-- **Infinite scroll catalog**: Seamless `IntersectionObserver` browsing with `25 / 50` batch size (Forge API max `per_page` is 50) and uncropped `object-fit: contain` cover framing.
+### Forge catalog and installs
+Browse and search mods and addons by SPT branch (`4.1.x`, `5.0.x`, exact version), category, and Fika compatibility with infinite scroll (`25` / `50` per batch). Mod pages render sanitized HTML descriptions with working tabs, image lightbox, Markdown changelogs, resolved dependency trees, and verified file previews. Dual-target releases (`~4.1.0 || ~5.0.0`) automatically select the build matching your installed SPT version.
+
+### Local archives and existing mods
+Drop `.zip` or `.7z` archives onto the window to inspect files, check conflicts, match the mod on Forge, and pull missing dependencies. **Scan folder** indexes already-installed untracked folders and DLLs across `BepInEx/patchers`, `BepInEx/plugins`, and `SPT_Runtime/user/mods` in place without moving them, and **Match on Forge** links them back for update checks.
+
+### Builds, updates, and tooling
+- **Instant toggles and builds**: disabling a mod moves its tracked files to `.modmanager/disabled/` on the same volume, with dependency warnings and conflict checks. Save named builds (Solo, Fika, testing) and switch in one click.
+- **Updates with config protection**: checks `/api/v0/mods/updates` in a single batched call, flags incompatible server mods via strict SemVer checks, preserves user-edited configs, and rolls back failed installs.
+- **Shareable lists and AI packs**: export/import `stash-mod-manager/modlist@1` and `pack@1` JSON lists with live Forge validation, batched lookups, and automatic dependency resolution.
+- **Logs and launch controls**: read tails of `BepInEx/LogOutput.log`, `Launcher.log`, server logs, and client error logs with warning/error filters and one-click copy. Launch `SPT.Server.exe` and `SPT.Launcher.exe` directly with process locks while SPT or the game is running.
+- **Bilingual UI (EN / RU)**: switch interface languages at any time, with optional cached EN-to-RU translation for Forge descriptions and changelogs.
+- **Forge API rate-limit safety**: caches responses in SQLite (30m lists/updates, 2h mod details and dependencies, 24h file trees), paces requests under 70/min, pauses on HTTP 429/403, and tracks the 24h uncached budget in Settings.
+- **Verified self-updates**: checks GitHub Releases, verifies `SHA256SUMS.txt`, and launches the NSIS installer.
 
 ## Installation (Windows)
 
-Download `Stash-Mod-Manager_<version>_x64-setup.exe` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/T58574/stash-mod-manager-spt/releases).
-Each tagged release is built automatically by GitHub Actions (`.github/workflows/release.yml`), publishes SHA-256 checksums, and attaches a VirusTotal report link. Because the binary is unsigned, Windows SmartScreen may show a warning on first run (**More info** -> **Run anyway**).
+Download `Stash-Mod-Manager_<version>_x64-setup.exe` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/T58574/stash-mod-manager-spt/releases) (or the `.zip` from [The Forge](https://sp-mod.com/mod/3624/stash-mod-manager)).
 
-See [docs/FORGE_LISTING.md](docs/FORGE_LISTING.md) for the ready-to-publish Forge submission copy.
+Each tagged release is built by GitHub Actions (`.github/workflows/release.yml`), publishes SHA-256 checksums, and attaches a VirusTotal report link. Because the binary is unsigned, Windows SmartScreen may warn on first run (**More info** -> **Run anyway**).
 
-## Limitations
+See [docs/FORGE_LISTING.md](docs/FORGE_LISTING.md) for the Forge listing copy.
 
+## Requirements and limits
+
+- Windows 10/11 (WebView2 runtime is preinstalled on Windows 11).
+- SPT 4.x or 5.x (`SPT_Runtime` layout). Legacy SPT 3.x is not supported.
 - Supports `.zip` and `.7z` archives (`.rar` is not supported).
+- Blocks zip-slip paths, symlinks, and overwrites of SPT, BepInEx, and Unity/IL2CPP core files.
 - Releases are tracked in [CHANGELOG.md](CHANGELOG.md). See [CONTRIBUTING.md](CONTRIBUTING.md) for release and tagging rules.
-
-## Requirements
-
-- Windows 10/11 (WebView2 runtime is preinstalled on Windows 11)
-- SPT 4.x or 5.x (`SPT_Runtime` layout)
 
 ## Development
 
@@ -47,24 +47,21 @@ npm run check
 npm run tauri dev
 ```
 
-To build a release installer / binary:
+Build a release installer:
 
 ```bash
 npm run tauri build
 ```
 
-To run Rust backend unit tests:
+Run Rust unit tests:
 
 ```bash
-cd src-tauri
-cargo test
+cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
-## Privacy & Security
+## Privacy and security
 
-- All state, manifests, and caches are stored locally. No accounts or telemetry.
-- HTML mod descriptions are sanitized in Rust (`ammonia`) before rendering; Markdown changelogs are sanitized with `DOMPurify`. External links open in the system browser only for `http`/`https`.
-- Respects Forge API guidelines with disk caching and a descriptive `User-Agent`.
+All state, manifests, and caches stay locally in `%APPDATA%` with no accounts or telemetry. Mod HTML is sanitized in Rust (`ammonia`) and in the frontend (`DOMPurify`), external links only allow `http`/`https`, and the built-in image proxy is locked to `https://files.sp-mod.com/`.
 
 ## License
 
