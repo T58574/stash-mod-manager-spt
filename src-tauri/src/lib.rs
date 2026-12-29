@@ -6,6 +6,7 @@ mod error;
 mod forge;
 mod installer;
 mod logs;
+mod mcp;
 mod models;
 mod modpack;
 mod spt;
@@ -33,9 +34,17 @@ fn build_error_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // `--mcp` serves AI agents over stdio without a window, next to a running UI if there is one.
+    let mcp = std::env::args().any(|a| a == "--mcp");
+    let read_only = std::env::args().any(|a| a == "--read-only");
+    let mut context = tauri::generate_context!();
+    if mcp {
+        context.config_mut().app.windows.clear();
+    }
+
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
-    {
+    if !mcp {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app
                 .get_webview_window("main")
@@ -94,7 +103,7 @@ pub fn run() {
                 }
             });
         })
-        .setup(|app| {
+        .setup(move |app| {
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -129,6 +138,9 @@ pub fn run() {
                 translator,
                 img_cache_dir,
             });
+            if mcp {
+                mcp::serve(app.handle().clone(), read_only);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -182,6 +194,6 @@ pub fn run() {
             commands::download_and_install_app_update,
             commands::translate_texts,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Stash Mod Manager");
 }

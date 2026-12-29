@@ -173,6 +173,12 @@ fn resolve_effective_spt_version(db: &Database, spt_root: Option<&Path>) -> Opti
     spt_root.and_then(|p| inspect_spt_root(p).detected_version)
 }
 
+/// Configured or detected version of the current SPT install.
+pub fn current_spt_version(db: &Database) -> Option<String> {
+    let root = db.load_settings().ok()?.spt_root;
+    resolve_effective_spt_version(db, root.as_deref().map(Path::new))
+}
+
 fn flatten_deps(items: &[ForgeDependencyItem], out: &mut Vec<ForgeDependencyItem>, seen: &mut HashSet<i64>) {
     for item in items {
         flatten_deps(&item.dependencies, out, seen);

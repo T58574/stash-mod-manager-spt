@@ -805,6 +805,9 @@
   }
 </script>
 
+<!-- An AI agent may have changed the library through the MCP server in the meantime. -->
+<svelte:window onfocus={() => { if (settings?.sptRoot && !busyModId) void refreshLibrary(); }} />
+
 {#if !settings}
   <div class="boot-screen"></div>
 {:else if !settings.onboardingDone || !settings.sptRoot}

@@ -362,16 +362,21 @@ impl ForgeClient {
     ) -> AppResult<ForgeSearchResponse> {
         let page = params.page.unwrap_or(1).max(1);
         let per_page = params.per_page.unwrap_or(24).clamp(1, 50);
-        let sort = params.sort.as_deref().unwrap_or("-downloads");
+        let query = params.query.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
         let mut qs = vec![
             ("include", "versions,category".to_string()),
             ("page", page.to_string()),
             ("per_page", per_page.to_string()),
-            ("sort", sort.to_string()),
         ];
+        // Without an explicit sort, a search keeps Forge's relevance order.
+        match params.sort.as_deref() {
+            Some(sort) => qs.push(("sort", sort.to_string())),
+            None if query.is_none() => qs.push(("sort", "-downloads".to_string())),
+            None => {}
+        }
 
-        if let Some(q) = params.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(q) = query {
             qs.push(("query", q.to_string()));
         }
         let spt_filter = params
