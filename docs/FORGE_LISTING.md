@@ -10,6 +10,7 @@ Listing fields and description for **Stash Mod Manager** on [The Forge](https://
   `Open-source desktop mod manager for SPT 4.x and 5.x. Built-in Forge catalog, per-file SHA-256 tracking, instant builds, .zip/.7z installs, and log viewer.`
 - Source Code Link: `https://github.com/T58574/stash-mod-manager-spt`
 - License: MIT
+- Uses Forge API: Yes (`100` estimated requests per user in 24 hours)
 - SPT Version: `~4.1.0 || ~5.0.0` (`SPT_Runtime` layout)
 - Cover Image: `docs/assets/forge-cover.png` (1280x720)
 - Download Link: `https://github.com/T58574/stash-mod-manager-spt/releases/latest` (each Forge version entry points to `Stash-Mod-Manager_<ver>_x64-setup.zip` from the matching GitHub Release)
