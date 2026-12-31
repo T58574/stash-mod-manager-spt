@@ -8,18 +8,19 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::archive::inspect_zip;
 use crate::db::{now_iso_utc, now_unix, Database};
+use crate::dll_ids::{read_dll_ids, DllIds};
 use crate::error::{AppError, AppResult};
-use crate::forge::ForgeClient;
+use crate::forge::{normalize_paths, strip_role_suffix, ForgeClient};
 use crate::installer::{
-    adopt_untracked_mods, backups_dir, detect_conflicts, dir_size, install_from_zip_with_progress,
-    manager_dir, scan_untracked_mods, staging_dir, toggle_mod, uninstall_mod,
+    adopt_untracked_mods, backups_dir, detect_conflicts, dir_size, disabled_mod_dir,
+    install_from_zip_with_progress, manager_dir, scan_untracked_mods, staging_dir, toggle_mod, uninstall_mod,
 };
 use crate::logs::{clear_log_file, list_log_sources as scan_log_sources, read_log_tail};
 use crate::models::{
     AdoptExistingResult, AppSettings, CacheStats, ConflictEntry, DiskModCandidate,
     ExportedModEntry, ForgeAddonDetail, ForgeAddonSearchResponse, ForgeApiStatus, ForgeCategory,
-    ForgeDependencyItem, ForgeInstallPlan, ForgeModDetail, ForgeSearchParams, ForgeSearchResponse,
-    ForgeSptVersion, ImportModlistItem, ImportModlistPlan, InstallMetaInput, InstallProgressEvent,
+    ForgeDependencyItem, ForgeInstallPlan, ForgeModDetail, ForgeModSummary,
+    ForgeModVersion, ForgeSearchParams, ForgeSearchResponse, ForgeSptVersion, ImportModlistItem, ImportModlistPlan, InstallMetaInput, InstallProgressEvent,
     InstallResult, InstalledMod, LocalMatchResult, LogContentResponse, LogSourceInfo,
     ModDependencyRecord, ModProfile, ModlistExport, ProfileSwitchResult, RelinkModResult,
     RunningProcesses, SptInspection, ToggleResult, UninstallResult, UpdatesResponse,
@@ -170,6 +171,12 @@ fn resolve_effective_spt_version(db: &Database, spt_root: Option<&Path>) -> Opti
         }
     }
     spt_root.and_then(|p| inspect_spt_root(p).detected_version)
+}
+
+/// Configured or detected version of the current SPT install.
+pub fn current_spt_version(db: &Database) -> Option<String> {
+    let root = db.load_settings().ok()?.spt_root;
+    resolve_effective_spt_version(db, root.as_deref().map(Path::new))
 }
 
 fn flatten_deps(items: &[ForgeDependencyItem], out: &mut Vec<ForgeDependencyItem>, seen: &mut HashSet<i64>) {
@@ -684,7 +691,13 @@ pub async fn inspect_local_archive(
 
     let (matched_mod, matched_version, match_confidence) = state
         .forge
-        .match_local_archive(&state.db, &archive.file_name, &rel_paths, spt_version.as_deref())
+        .match_local_archive(
+            &state.db,
+            &archive.file_name,
+            &rel_paths,
+            &DllIds::default(),
+            spt_version.as_deref(),
+        )
         .await
         .unwrap_or((None, None, "none".to_string()));
 
@@ -1015,6 +1028,92 @@ pub fn get_mod_files_list(
     state.db.get_mod_files(&mod_id)
 }
 
+/// Name with separators, case and any "Server" / "Client" suffix removed.
+fn name_key(name: &str) -> String {
+    strip_role_suffix(name)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// Folds unlinked local entries that are the other half of a just-linked release into it.
+///
+/// Every DLL must be listed in the release. So that a bundled dependency is not swallowed,
+/// the entry must also carry the release's GUID, or have a related name if it has no GUID.
+fn absorb_sibling_halves(
+    db: &Database,
+    spt_root: &Path,
+    target_id: &str,
+    release_guid: Option<&str>,
+    release_files: &HashSet<String>,
+) -> AppResult<()> {
+    let Some(target) = db.get_mod(target_id)? else {
+        return Ok(());
+    };
+    if !target.enabled {
+        return Ok(());
+    }
+    let key = name_key(&target.name);
+    let folder_keys: Vec<String> = db
+        .get_mod_files(target_id)?
+        .iter()
+        .filter_map(|f| f.rel_path.rsplit('/').next())
+        .filter_map(|f| f.strip_suffix(".dll"))
+        .map(name_key)
+        .chain(std::iter::once(key))
+        .filter(|k| k.len() >= 4)
+        .collect();
+
+    for other in db.list_mods()? {
+        if other.id == target_id
+            || other.forge_id.is_some()
+            || other.source != "local"
+            || !other.enabled
+        {
+            continue;
+        }
+        let paths: Vec<String> = db
+            .get_mod_files(&other.id)?
+            .into_iter()
+            .map(|f| f.rel_path)
+            .collect();
+        let dlls: Vec<String> = normalize_paths(&paths)
+            .into_iter()
+            .filter(|p| p.ends_with(".dll"))
+            .collect();
+        if dlls.is_empty() || !dlls.iter().all(|d| release_files.contains(d)) {
+            continue;
+        }
+        let same_guid = release_guid.and_then(|g| read_dll_ids(spt_root, &paths).is_mod(g));
+        let related = same_guid.unwrap_or_else(|| {
+            let other_key = name_key(&other.name);
+            other_key.len() >= 4
+                && folder_keys
+                    .iter()
+                    .any(|k| k.contains(&other_key) || other_key.contains(k.as_str()))
+        });
+        if related {
+            db.merge_mods(target_id, &other.id)?;
+        }
+    }
+    Ok(())
+}
+
+async fn absorb_halves_of(
+    state: &AppState,
+    root: &Path,
+    target_id: &str,
+    m: &ForgeModSummary,
+    v: &ForgeModVersion,
+) -> AppResult<()> {
+    if let Some(tree) = state.forge.get_file_tree(&state.db, m.id, v.id).await? {
+        let files = normalize_paths(&tree.files);
+        absorb_sibling_halves(&state.db, root, target_id, m.guid.as_deref(), &files)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn relink_local_mod(
     state: State<'_, AppState>,
@@ -1028,11 +1127,27 @@ pub async fn relink_local_mod(
     let files = state.db.get_mod_files(&mod_id)?;
     let rel_paths: Vec<String> = files.into_iter().map(|f| f.rel_path).collect();
     let spt_version = resolve_effective_spt_version(&state.db, Some(&root));
-    let synthetic_name = format!("{}-{}.zip", existing.name, existing.version);
+    let files_base = if existing.enabled {
+        root.clone()
+    } else {
+        disabled_mod_dir(&root, &mod_id)
+    };
+    let ids = read_dll_ids(&files_base, &rel_paths);
+    // Imported folders have no version, and "unknown" must not end up in the search query.
+    let synthetic_name = match existing.version.as_str() {
+        "unknown" => format!("{}.zip", existing.name),
+        version => format!("{}-{version}.zip", existing.name),
+    };
 
     let (matched_mod, matched_version, confidence) = state
         .forge
-        .match_local_archive(&state.db, &synthetic_name, &rel_paths, spt_version.as_deref())
+        .match_local_archive(
+            &state.db,
+            &synthetic_name,
+            &rel_paths,
+            &ids,
+            spt_version.as_deref(),
+        )
         .await?;
 
     let (Some(m), Some(v)) = (matched_mod, matched_version) else {
@@ -1044,13 +1159,28 @@ pub async fn relink_local_mod(
         });
     };
 
-    // Prevent colliding with an already-linked copy of the same Forge mod.
+    // The other half of this mod (plugin or server) may already be linked to the same entry.
     if let Some(other_id) = state.db.find_item_by_forge_id("mod", m.id)? {
         if other_id != mod_id {
-            return Err(AppError::coded(
-                "CONFLICT",
-                "Another installed mod is already linked to this Forge entry.",
-            ));
+            let other = state
+                .db
+                .get_mod(&other_id)?
+                .ok_or_else(|| AppError::coded("NOT_FOUND", "Mod is not installed."))?;
+            // Disabled files are stored per mod id, so only enabled entries can be combined.
+            if !existing.enabled || !other.enabled {
+                return Err(AppError::coded(
+                    "MERGE_DISABLED",
+                    "Enable both entries before combining them.",
+                ));
+            }
+            state.db.merge_mods(&other_id, &mod_id)?;
+            absorb_halves_of(&state, &root, &other_id, &m, &v).await?;
+            return Ok(RelinkModResult {
+                matched: true,
+                mod_record: state.db.get_mod(&other_id)?,
+                confidence,
+                missing_dependencies: Vec::new(),
+            });
         }
     }
 
@@ -1091,6 +1221,8 @@ pub async fn relink_local_mod(
         v.fika_compatibility.as_deref(),
         &dep_records,
     )?;
+
+    absorb_halves_of(&state, &root, &mod_id, &m, &v).await?;
 
     Ok(RelinkModResult {
         matched: true,

@@ -21,6 +21,31 @@ Drop `.zip` or `.7z` archives onto the window to inspect files, check conflicts,
 - **Forge API rate-limit safety**: caches responses in SQLite (30m lists/updates, 2h mod details and dependencies, 24h file trees), paces requests under 70/min, pauses on HTTP 429/403, and tracks the 24h uncached budget in Settings.
 - **Verified self-updates**: checks GitHub Releases, verifies `SHA256SUMS.txt`, and launches the NSIS installer.
 
+## AI agents (MCP)
+
+`stash-mod-manager.exe --mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, without a window. It shares its library with the app and can run while the app is open. Choose the SPT folder in the app first.
+
+Claude Code:
+
+```bash
+claude mcp add --scope user stash-mod-manager -- "<path to>\stash-mod-manager.exe" --mcp
+```
+
+Other clients:
+
+```json
+{
+  "mcpServers": {
+    "stash-mod-manager": {
+      "command": "<path to>\\stash-mod-manager.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Agents can list, search, install, update, toggle, match and remove mods, switch builds, and read logs. The same checks apply as in the app: no file changes while the game, server or launcher is running, and no overwriting of conflicting files unless requested. Add `--read-only` to offer only the tools that change nothing.
+
 ## Installation (Windows)
 
 Download `Stash-Mod-Manager_<version>_x64-setup.exe` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/T58574/stash-mod-manager-spt/releases) (or the `.zip` from [The Forge](https://sp-mod.com/mod/3624/stash-mod-manager)).

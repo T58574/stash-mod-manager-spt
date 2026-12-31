@@ -12,6 +12,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 use crate::db::{now_unix, Database};
+use crate::dll_ids::DllIds;
 use crate::error::{AppError, AppResult};
 use crate::models::{
     ForgeAddonDetail, ForgeAddonSearchResponse, ForgeAddonSummary, ForgeAddonVersion,
@@ -361,16 +362,21 @@ impl ForgeClient {
     ) -> AppResult<ForgeSearchResponse> {
         let page = params.page.unwrap_or(1).max(1);
         let per_page = params.per_page.unwrap_or(24).clamp(1, 50);
-        let sort = params.sort.as_deref().unwrap_or("-downloads");
+        let query = params.query.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
         let mut qs = vec![
             ("include", "versions,category".to_string()),
             ("page", page.to_string()),
             ("per_page", per_page.to_string()),
-            ("sort", sort.to_string()),
         ];
+        // Without an explicit sort, a search keeps Forge's relevance order.
+        match params.sort.as_deref() {
+            Some(sort) => qs.push(("sort", sort.to_string())),
+            None if query.is_none() => qs.push(("sort", "-downloads".to_string())),
+            None => {}
+        }
 
-        if let Some(q) = params.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(q) = query {
             qs.push(("query", q.to_string()));
         }
         let spt_filter = params
@@ -805,13 +811,101 @@ impl ForgeClient {
         })
     }
 
+    /// Looks a mod up by the GUIDs found in its DLLs. Costs one request, plus one file tree
+    /// per candidate that is only backed by a hint.
+    async fn match_by_guid(
+        &self,
+        db: &Database,
+        file_paths: &[String],
+        ids: &DllIds,
+        spt_version: Option<&str>,
+    ) -> AppResult<Option<(ForgeModSummary, ForgeModVersion)>> {
+        let mut guids: Vec<String> = Vec::new();
+        for guid in ids.declared.iter().map(|(g, _)| g).chain(&ids.hints) {
+            // A comma separates values in the filter, and Forge stores GUIDs in lower case.
+            let guid = guid.to_ascii_lowercase();
+            if !guid.contains(',') && !guids.contains(&guid) {
+                guids.push(guid);
+            }
+        }
+        if guids.is_empty() {
+            return Ok(None);
+        }
+        let url = build_url(
+            &format!("{BASE_URL}/mods"),
+            &[
+                ("include", "versions,category".to_string()),
+                ("filter[guid]", guids.join(",")),
+                ("per_page", "25".to_string()),
+            ],
+        );
+        let json = match self
+            .get_json_cached(db, &format!("match:{url}"), &url, TTL_LIST_SECS, false)
+            .await
+        {
+            Ok((json, _)) => json,
+            Err(err) if Self::is_rate_limit_error(&err) => return Err(err),
+            Err(_) => return Ok(None),
+        };
+        let items = json
+            .get("data")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut found: Vec<(ForgeModSummary, Vec<ForgeModVersion>)> = items
+            .iter()
+            .filter_map(|i| Some((parse_mod_summary(i)?, parse_versions(i.get("versions")))))
+            .collect();
+        // Follow the order the GUIDs were collected in: declared plugins first.
+        found.sort_by_key(|(m, _)| {
+            let guid = m.guid.as_deref().unwrap_or("").to_ascii_lowercase();
+            guids.iter().position(|g| *g == guid).unwrap_or(usize::MAX)
+        });
+
+        let local_set = normalize_paths(file_paths);
+        for (summary, versions) in found.into_iter().take(4) {
+            let guid = summary.guid.clone().unwrap_or_default();
+            let declared = ids.declared_version(&guid);
+            let version = declared
+                .and_then(|d| versions.iter().find(|v| same_version(&v.version, d)))
+                .or_else(|| {
+                    versions.iter().find(|v| {
+                        crate::spt::check_version_spt_compat(v, spt_version) == "compatible"
+                    })
+                })
+                .or_else(|| versions.first());
+            let Some(version) = version.cloned() else {
+                continue;
+            };
+            // A hint may name another mod (a dependency), so its release must list these DLLs.
+            if declared.is_none() {
+                let tree = match self.get_file_tree(db, summary.id, version.id).await {
+                    Ok(Some(tree)) => tree,
+                    Ok(None) => continue,
+                    Err(err) if Self::is_rate_limit_error(&err) => return Err(err),
+                    Err(_) => continue,
+                };
+                if score_match(&local_set, &normalize_paths(&tree.files)).is_none() {
+                    continue;
+                }
+            }
+            return Ok(Some((summary, version)));
+        }
+        Ok(None)
+    }
+
     pub async fn match_local_archive(
         &self,
         db: &Database,
         file_name: &str,
         file_paths: &[String],
+        ids: &DllIds,
         spt_version: Option<&str>,
     ) -> AppResult<(Option<ForgeModSummary>, Option<ForgeModVersion>, String)> {
+        if let Some((m, v)) = self.match_by_guid(db, file_paths, ids, spt_version).await? {
+            return Ok((Some(m), Some(v), "exact".to_string()));
+        }
+
         let local_set: HashSet<String> = file_paths
             .iter()
             .map(|p| p.replace('\\', "/").to_ascii_lowercase())
@@ -819,19 +913,21 @@ impl ForgeClient {
 
         let queries: Vec<String> = build_match_queries(file_name, file_paths)
             .into_iter()
-            .take(2)
+            .take(MAX_QUERIES)
             .collect();
         if queries.is_empty() {
             return Ok((None, None, "none".to_string()));
         }
 
         // Strict per-archive request budget so matching local files can never trigger 429/403 bursts:
-        // at most 2 search calls + 4 unique candidates x 2 version file-trees = <= 10 requests total.
-        const MAX_CANDIDATES: usize = 4;
+        // at most 3 search calls + 6 unique candidates x 2 version file-trees = <= 15 requests total.
+        // Each query only gets a share of the candidates so one noisy query cannot crowd out the rest.
+        const MAX_CANDIDATES: usize = 6;
+        const MAX_NEW_PER_QUERY: usize = 3;
         const MAX_VERSIONS_PER_CANDIDATE: usize = 2;
 
         let mut seen_ids: HashSet<i64> = HashSet::new();
-        let mut best: Option<(ForgeModSummary, ForgeModVersion, f64)> = None;
+        let mut best: Option<(ForgeModSummary, ForgeModVersion, MatchScore)> = None;
         let fname_lower = file_name.to_ascii_lowercase();
 
         for query in queries {
@@ -865,8 +961,9 @@ impl ForgeClient {
                 .cloned()
                 .unwrap_or_default();
 
+            let mut new_from_query = 0;
             for item in raw_candidates.iter().take(5) {
-                if seen_ids.len() >= MAX_CANDIDATES {
+                if seen_ids.len() >= MAX_CANDIDATES || new_from_query >= MAX_NEW_PER_QUERY {
                     break;
                 }
                 let Some(summary) = parse_mod_summary(item) else {
@@ -875,6 +972,7 @@ impl ForgeClient {
                 if !seen_ids.insert(summary.id) {
                     continue;
                 }
+                new_from_query += 1;
                 let versions = parse_versions(item.get("versions"));
                 let mut versions_to_check: Vec<&ForgeModVersion> = Vec::new();
                 for v in &versions {
@@ -911,22 +1009,17 @@ impl ForgeClient {
                         Err(_) => continue,
                     };
                     if !tree.files.is_empty() {
-                        let remote_set: HashSet<String> = tree
-                            .files
-                            .iter()
-                            .map(|p| p.replace('\\', "/").to_ascii_lowercase())
-                            .collect();
-                        let overlap = local_set.intersection(&remote_set).count();
-                        let denom = local_set.len().max(remote_set.len()).max(1);
-                        let score = overlap as f64 / denom as f64;
-                        if score >= 0.5
-                            && best
-                                .as_ref()
-                                .map(|(_, _, prev)| score > *prev)
-                                .unwrap_or(true)
+                        let remote_set = normalize_paths(&tree.files);
+                        let Some(score) = score_match(&local_set, &remote_set) else {
+                            continue;
+                        };
+                        if best
+                            .as_ref()
+                            .map(|(_, _, prev)| score.beats(prev))
+                            .unwrap_or(true)
                         {
                             best = Some((summary.clone(), v.clone(), score));
-                            if score >= 0.99 {
+                            if score.is_exact() {
                                 return Ok((Some(summary), Some(v.clone()), "exact".to_string()));
                             }
                         }
@@ -936,7 +1029,7 @@ impl ForgeClient {
         }
 
         if let Some((m, v, score)) = best {
-            let confidence = if score >= 0.99 { "exact" } else { "high" };
+            let confidence = if score.is_exact() { "exact" } else { "high" };
             return Ok((Some(m), Some(v), confidence.to_string()));
         }
 
@@ -1372,35 +1465,114 @@ pub fn is_safe_http_url(url: &str) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
-fn build_match_queries(file_name: &str, file_paths: &[String]) -> Vec<String> {
-    let mut queries = Vec::new();
-    let from_name = guess_search_query(file_name);
-    if !from_name.is_empty() {
-        queries.push(from_name);
+const MAX_QUERIES: usize = 3;
+
+/// Compares versions while ignoring trailing zero parts ("2.0" and "2.0.0").
+fn same_version(a: &str, b: &str) -> bool {
+    fn trim(v: &str) -> &str {
+        let mut v = v.trim().trim_start_matches(['v', 'V']);
+        while let Some(rest) = v.strip_suffix(".0") {
+            v = rest;
+        }
+        v
     }
+    trim(a).eq_ignore_ascii_case(trim(b))
+}
+
+pub fn normalize_paths(paths: &[String]) -> HashSet<String> {
+    paths
+        .iter()
+        .map(|p| p.replace('\\', "/").to_ascii_lowercase())
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MatchScore {
+    /// Share of the local DLLs found in the release.
+    local: f64,
+    /// Share of the release found locally.
+    coverage: f64,
+}
+
+impl MatchScore {
+    fn beats(&self, other: &Self) -> bool {
+        (self.local, self.coverage) > (other.local, other.coverage)
+    }
+
+    fn is_exact(&self) -> bool {
+        self.local >= 0.99 && self.coverage >= 0.99
+    }
+}
+
+/// Scores how well local files belong to a release (both sets already normalized).
+///
+/// An installed folder is often only one half of a release (plugin or server) and holds
+/// configs or logs generated at runtime, so DLLs decide the match when there are any.
+fn score_match(local: &HashSet<String>, remote: &HashSet<String>) -> Option<MatchScore> {
+    let overlap = local.intersection(remote).count();
+    let coverage = overlap as f64 / remote.len().max(1) as f64;
+    let dlls: Vec<&String> = local.iter().filter(|p| p.ends_with(".dll")).collect();
+    let share = if dlls.is_empty() {
+        overlap as f64 / local.len().max(remote.len()).max(1) as f64
+    } else {
+        dlls.iter().filter(|p| remote.contains(**p)).count() as f64 / dlls.len() as f64
+    };
+    (share >= 0.5).then_some(MatchScore {
+        local: share,
+        coverage,
+    })
+}
+
+fn build_match_queries(file_name: &str, file_paths: &[String]) -> Vec<String> {
+    let mut queries: Vec<String> = Vec::new();
+    let mut push = |q: String| {
+        if !q.is_empty() && !queries.iter().any(|x| x.eq_ignore_ascii_case(&q)) {
+            queries.push(q);
+        }
+    };
+    push(guess_search_query(file_name));
+
+    let mut stems: Vec<String> = Vec::new();
     for path in file_paths {
         let norm = path.replace('\\', "/");
         let lower = norm.to_ascii_lowercase();
-        let candidate = if let Some(rest) = lower.strip_prefix("spt_runtime/user/mods/") {
-            rest.split('/').next().map(|seg| seg.replace("-server", ""))
+        let stem = if lower.starts_with("spt_runtime/user/mods/") {
+            norm.split('/').nth(3)
         } else if lower.starts_with("bepinex/plugins/") && lower.ends_with(".dll") {
-            norm.rsplit('/')
-                .next()
-                .map(|f| f.trim_end_matches(".dll").trim_end_matches(".DLL").to_string())
+            norm.rsplit('/').next().map(|f| &f[..f.len() - 4])
         } else {
             None
         };
-        if let Some(cand) = candidate {
-            let q = guess_search_query(&cand);
-            if !q.is_empty() && !queries.iter().any(|x| x.eq_ignore_ascii_case(&q)) {
-                queries.push(q);
-                if queries.len() >= 3 {
-                    break;
-                }
+        if let Some(stem) = stem {
+            if !stems.iter().any(|s| s.eq_ignore_ascii_case(stem)) {
+                stems.push(stem.to_string());
             }
         }
     }
+
+    for stem in &stems {
+        push(guess_search_query(strip_role_suffix(stem)));
+        // Folders are often "Author-ModName", which the Forge search ranks poorly.
+        if let Some((_, rest)) = stem.split_once(['-', '.']) {
+            push(guess_search_query(strip_role_suffix(rest)));
+        }
+    }
+    queries.truncate(MAX_QUERIES);
     queries
+}
+
+/// Drops a trailing "Server" / "Client" / "Backend" from a folder or DLL name.
+pub fn strip_role_suffix(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    for suffix in ["servermod", "server", "client", "backend"] {
+        if lower.ends_with(suffix) && lower.len() > suffix.len() {
+            let cut = name[..name.len() - suffix.len()].trim_end_matches(['-', '_', '.', ' ']);
+            if !cut.is_empty() {
+                return cut;
+            }
+        }
+    }
+    name
 }
 
 fn guess_search_query(file_name: &str) -> String {
@@ -1953,6 +2125,41 @@ mod tests {
 
         let for_all = parse_mod_summary_for_filter(&json, None).unwrap();
         assert_eq!(for_all.latest_version.as_ref().unwrap().version, "2.0.0");
+    }
+
+    #[test]
+    fn matches_one_half_of_a_release_with_generated_files() {
+        let paths = |v: &[&str]| normalize_paths(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let remote = paths(&[
+            "BepInEx/plugins/Flea/Flea.Client.dll",
+            "SPT_Runtime/user/mods/Flea/Flea.dll",
+            "SPT_Runtime/user/mods/Flea/LICENSE",
+        ]);
+        assert!(score_match(&paths(&["BepInEx/plugins/Flea/Flea.Client.dll"]), &remote).is_some());
+        let server = paths(&[
+            "SPT_Runtime/user/mods/Flea/Flea.dll",
+            "SPT_Runtime/user/mods/Flea/configs/a.jsonc",
+            "SPT_Runtime/user/mods/Flea/configs/b.jsonc",
+        ]);
+        assert!(score_match(&server, &remote).is_some());
+        assert!(score_match(&paths(&["BepInEx/plugins/Other.dll"]), &remote).is_none());
+    }
+
+    #[test]
+    fn compares_versions_without_trailing_zeros() {
+        assert!(same_version("2.0", "v2.0.0"));
+        assert!(!same_version("2.0.1", "2.0.0"));
+        assert!(!same_version("1.10", "1.1"));
+    }
+
+    #[test]
+    fn match_queries_try_the_name_without_author_prefix() {
+        let q = build_match_queries(
+            "DrakiaXYZ-BigBrain.zip",
+            &["BepInEx/plugins/DrakiaXYZ-BigBrain.dll".to_string()],
+        );
+        assert!(q.iter().any(|s| s == "BigBrain"), "{q:?}");
+        assert_eq!(strip_role_suffix("VisitAPI-Server"), "VisitAPI");
     }
 
     #[test]
