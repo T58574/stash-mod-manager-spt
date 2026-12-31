@@ -580,6 +580,32 @@ impl Database {
         .map_err(Into::into)
     }
 
+    /// Moves every file of `from_id` into `into_id` and removes the `from_id` entry.
+    pub fn merge_mods(&self, into_id: &str, from_id: &str) -> AppResult<()> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE OR IGNORE mod_files SET mod_id = ?1 WHERE mod_id = ?2",
+            params![into_id, from_id],
+        )?;
+        let mut layers = std::collections::BTreeSet::new();
+        for id in [into_id, from_id] {
+            let json: String = tx.query_row(
+                "SELECT layers_json FROM mods WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            layers.extend(serde_json::from_str::<Vec<String>>(&json)?);
+        }
+        tx.execute(
+            "UPDATE mods SET layers_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![serde_json::to_string(&layers)?, now_iso_utc(), into_id],
+        )?;
+        tx.execute("DELETE FROM mods WHERE id = ?1", params![from_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn relink_mod_metadata(
         &self,
         mod_id: &str,

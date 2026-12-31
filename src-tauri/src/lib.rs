@@ -1,6 +1,7 @@
 mod archive;
 mod commands;
 mod db;
+mod dll_ids;
 mod error;
 mod forge;
 mod installer;

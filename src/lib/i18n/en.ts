@@ -364,6 +364,7 @@ export const en = {
     ZIP_SYMLINK: "Blocked archive containing symbolic links.",
     ZIP_TOO_LARGE: "Archive exceeds safety size limits.",
     CONFLICT: "File conflict detected. Enable overwrite or disable the conflicting mod first.",
+    MERGE_DISABLED: "The other half of this mod is already linked. Enable both entries, then match again.",
     PROTECTED_CORE_FILE: "Blocked attempt to overwrite a core SPT / client file.",
     CHECKSUM_MISMATCH: "Downloaded installer SHA-256 did not match SHA256SUMS.txt. Installation aborted.",
     CHECKSUM_MISSING: "Release is missing a checksum for this installer. Download manually from GitHub.",
